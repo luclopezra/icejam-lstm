@@ -1,0 +1,16 @@
+# Core scientific stack
+numpy>=1.24,<2.0
+pandas>=2.0
+scikit-learn>=1.3
+scipy>=1.10
+matplotlib>=3.7
+pyyaml>=6.0
+
+# Deep learning
+# Use TensorFlow >= 2.10 for enable_op_determinism() support.
+# For Windows users, TF >= 2.11 only supports CPU; for GPU on Windows
+# install via WSL2 or use TF 2.10. On Linux/macOS any 2.10+ works.
+tensorflow>=2.10,<2.16
+
+# Optional but useful
+tqdm>=4.65

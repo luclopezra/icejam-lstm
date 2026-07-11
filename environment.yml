@@ -1,0 +1,36 @@
+# Conda environment for the icejam-lstm project
+# ---------------------------------------------
+# Create with:    conda env create -f environment.yml
+# Activate with:  conda activate icejam
+# Update with:    conda env update -f environment.yml --prune
+# Remove with:    conda env remove -n icejam
+
+name: icejam
+
+channels:
+  - conda-forge
+  - defaults
+
+dependencies:
+  # Python base
+  - python=3.11
+
+  # Scientific stack (conda handles the binary deps cleanly)
+  - numpy>=1.24,<2.0
+  - pandas>=2.0
+  - scipy>=1.10
+  - scikit-learn>=1.3
+  - matplotlib>=3.7
+  - pyyaml>=6.0
+
+  # Notebook support (optional, useful for exploratory analysis)
+  - jupyter
+  - ipykernel
+
+  # Utility
+  - tqdm>=4.65
+  - pip
+
+  # Packages installed via pip (TensorFlow is more reliable via pip)
+  - pip:
+      - tensorflow>=2.10,<2.16

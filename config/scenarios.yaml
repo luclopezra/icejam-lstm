@@ -1,0 +1,45 @@
+# =============================================================================
+# Per-date boundary conditions for the 2026 spring-breakup forecast
+# -----------------------------------------------------------------------------
+# Each entry corresponds to ONE forecast day. The LSTM forecast supplies the
+# discharge range (via the moving window); this file supplies the remaining
+# boundary conditions that cannot be inferred from the LSTM:
+#
+#   toe_lower, toe_upper : ice-jam toe chainage bounds [m]
+#   obs_min, obs_max     : observed water-level range that day [m]
+#   actual_value         : critical / reference water level [m]
+#
+# =============================================================================
+
+scenarios:
+  # Day of observed ice run / peak 
+  # ===== Calibration case 2025 (no ice jam, only ice run) =====
+  - date: "2025-04-12"
+    toe_lower: 550
+    toe_upper: 650
+    obs_min: 241.503
+    obs_max: 242.834
+    actual_value: 242.550
+
+  - date: "2025-04-13"
+    toe_lower: 550
+    toe_upper: 650
+    obs_min: 241.703
+    obs_max: 242.764
+    actual_value: 242.859
+
+  # ===== Validation case 2026 =====
+  - date: "2026-04-26"
+    toe_lower: 550
+    toe_upper: 650
+    obs_min: 243.303
+    obs_max: 244.234
+    actual_value: 243.659
+
+  - date: "2026-04-27"
+    toe_lower: 550
+    toe_upper: 650
+    obs_min: 243.203
+    obs_max: 244.435
+    actual_value: 243.559
+

@@ -1,0 +1,97 @@
+# =============================================================================
+# Configuration for the stochastic + DTR-AdaBoost ice-jam model
+# =============================================================================
+
+paths:
+  # Pre-trained Decision Tree + AdaBoost regressor produced by
+  # Kowshal et al. (2025). The model expects 14 features in this order:
+  #   PS, ST, Vice, x, PC, FT, h, Vd, Ve, n8, K1, K2, Q, W
+  trained_model: "data/raw/trained_model.pkl"
+
+# --- Monte-Carlo sampling --------------------------------------------------
+monte_carlo:
+  n_samples: 1000           # Monte-Carlo samples per scenario / day
+  base_seed: 42             # Master seed for the whole scenario list
+
+# --- Moving window over LSTM ensemble forecasts ----------------------------
+window:
+  size: 4                   
+  use_full_ensemble: true
+
+# --- Historical annual-maximum discharge (Fort McMurray) -------------------
+observed_peak_flow:
+  - 2907
+  - 2290
+  - 1800
+  - 1480
+  - 1440
+  - 1350
+  - 1290
+  - 1260
+  - 1130
+  - 1130
+  - 1010
+  - 878
+  - 850
+  - 823
+  - 804
+  - 800
+  - 788
+  - 766
+  - 754
+  - 719
+  - 700
+  - 651
+  - 646
+  - 639
+  - 597
+  - 597
+  - 560
+  - 533
+  - 518
+  - 513
+  - 500
+  - 493
+  - 490
+  - 482
+  - 441
+  - 425
+  - 382
+  - 370
+  - 320
+  - 298
+  - 283
+
+# --- GEV distribution parameters (fitted to the observed peaks above) ------
+gev:
+  shape: 0.2741
+  loc: 582.2574
+  scale: 276.202
+
+# --- Vice = f(Q) relationship (Kowshal et al., 2025) -----------------------
+# Vice is sampled uniformly between Lower(Q) and Upper(Q) envelopes.
+vice:
+  upper_slope: 0.0007806348668
+  upper_intercept: 818.2077208
+  lower_slope: 0.0005451063434
+  lower_intercept: 798.2275369
+  resolution_exp: 3
+
+# --- Stage-discharge relationship W = f(Q) ---------------------------------
+stage_discharge:
+  w_a: -0.0000005276
+  w_b: 0.0028967318
+  w_c: 233.0406825939
+
+# --- Ice-jam parameter sampling ranges (uniform) --------------------------
+ice_param_ranges:
+  PS:  { min: 0.50, max: 0.60 }   # Porosity of ice sheet [-]
+  ST:  { min: 1.00, max: 1.50 }   # Shear strength [kPa]
+  PC:  { min: 0.40, max: 0.50 }   # Ice cohesion [kPa]
+  FT:  { min: 2.00, max: 2.50 }   # Freezing thickness [m]
+  h:   { min: 0.80, max: 1.00 }   # Thickness ratio [-]
+  Vd:  { min: 1.15, max: 1.25 }   # Downstream velocity [m/s]
+  Ve:  { min: 1.75, max: 1.85 }   # Equilibrium velocity [m/s]
+  n8:  { min: 0.14, max: 0.16 }   # Manning roughness (ice underside) [-]
+  K1:  { min: 0.12, max: 0.14 }   # Lateral pressure coefficient [-]
+  K2:  { min: 7.50, max: 8.00 }   # Internal friction coefficient [-]
