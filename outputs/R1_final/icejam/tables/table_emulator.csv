@@ -1,0 +1,27 @@
+,value
+estimator,AdaBoostRegressor
+base_estimator,DecisionTreeRegressor
+n_estimators,100
+learning_rate,0.1
+loss,linear
+random_state,42
+max_depth,10
+n_features,14
+feature_order,"[""PS"", ""ST"", ""Vice"", ""x"", ""PC"", ""FT"", ""h"", ""Vd"", ""Ve"", ""n8"", ""K1"", ""K2"", ""Q"", ""W""]"
+training_samples_per_tree,5250
+implied_scenarios_if_80_20_split,6562
+sklearn_version_in_pickle,1.6.1
+impurity_importance,"{""PS"": 0.02, ""ST"": 0.018, ""Vice"": 0.1702, ""x"": 0.1616, ""PC"": 0.0166, ""FT"": 0.0187, ""h"": 0.0228, ""Vd"": 0.016, ""Ve"": 0.0204, ""n8"": 0.0326, ""K1"": 0.0135, ""K2"": 0.0178, ""Q"": 0.3298, ""W"": 0.1419}"
+leaf_min,241.17999999999998
+leaf_max,249.802
+leaf_q01,241.36099999999993
+leaf_q50,243.73800000000003
+leaf_q99,248.5435
+share_below_241m,0.0
+file,data\raw\trained_model.pkl
+prediction_location,"{""name"": ""Athabasca-Clearwater confluence"", ""x"": 530}"
+sections_file,data\raw\toe.xlsx
+named_sections,"{""Cascade Rapids"": {""section"": 0, ""distance_km"": 0.0}, ""Confluence"": {""section"": 530, ""distance_km"": 26.5}, ""Gauge"": {""section"": 635, ""distance_km"": 31.75}, ""Inglish Island"": {""section"": 1032, ""distance_km"": 51.6}}"
+prediction_location_km,26.5
+toe_base_km,"[27.5, 40.0]"
+observation_location_km,31.75

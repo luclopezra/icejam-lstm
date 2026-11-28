@@ -1,0 +1,60 @@
+# =============================================================================
+# External data used to build data/processed/DATA26_v3.csv 
+# =============================================================================
+
+period:
+  start: "1958-01-01"
+  end: "2026-05-05"        
+
+hydat:
+  sqlite: "data/external/hydat/Hydat.sqlite3"
+
+stations:
+  Qobs_fortmcmurray: "07DA001"   # Athabasca River below Fort McMurray (target)
+  Qobs_athabasca:    "07BE001"   # Athabasca River at Athabasca
+  Qobs_clearwater:   "07CD001"   # Clearwater River at Draper 
+
+historical_daily:
+  "07DA001": "data/external/wsc_historical/07DA001_daily.csv"
+  "07BE001": "data/external/wsc_historical/07BE001_daily.csv"
+  "07CD001": "data/external/wsc_historical/07CD001_daily.csv"
+
+realtime:
+  discharge:
+    "07DA001": "data/external/wsc_realtime/07DA001_QR_*.csv"
+    "07BE001": "data/external/wsc_realtime/07BE001_QR_*.csv"
+    "07CD001": "data/external/wsc_realtime/07CD001_QR_*.csv"
+  level:
+    "07DA001": "data/external/wsc_realtime/07DA001_HG_*.csv"
+
+supplementary_daily:
+
+  - station: "07BE001"
+    file: "data/external/rivers_alberta/07BE001-Faltante.csv"
+    start: "2026-03-11"
+    end: "2026-05-01"
+    status: "provisional (daily mean supplied by rivers.alberta.ca staff; 2026-11-06)"
+
+era5:
+  
+  files: "data/external/era5/ERA5_Canada_[0-9][0-9][0-9][0-9].zip"
+  
+  utc_offset_hours: -6
+
+datum_07DA001:
+  published_in: "assumed datum"
+  target: "CGVD2013 (epoch 2010)"
+  add_m: 235.776
+  precision_m: 0.022
+  method: "GNSS PPP, 27 h 7 min, 2016-10-25, NRCan PPP Direct v1.05"
+  alternative:
+    target: "approximate Geodetic Survey of Canada datum"
+    add_m: 235.821
+    note: "derivation metadata unavailable (WSC)"
+
+chirps:
+  source_dir: "path/to/CHIRPS_v3_daily"
+  files: "chirps-v3.0.rnl.YYYY.MM.DD.tif"
+  output: "data/processed/chirps_v3_box_daily.csv"
+
+legacy_table: "data/raw/DATA26.csv"   

@@ -1,0 +1,17 @@
+{
+  "window_size": 365,
+  "n_features": 9,
+  "lstm_units": [
+    20,
+    20
+  ],
+  "dropout_rates": [
+    0.1,
+    0.0
+  ],
+  "dense_units": [],
+  "output_activation": "relu",
+  "learning_rate": 0.001,
+  "loss": "mse",
+  "n_outputs": 1
+}

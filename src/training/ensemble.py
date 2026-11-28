@@ -1,6 +1,22 @@
 """
 Ensemble training and evaluation.
 
+References
+----------
+Nash, J.E., Sutcliffe, J.V. (1970). J. Hydrol. 10(3), 282-290.
+Schaefli, B., Gupta, H.V. (2007). Hydrol. Process. 21, 2075-2080.
+    doi:10.1002/hyp.6825
+Reimers, N., Gurevych, I. (2017). EMNLP 2017, 338-348.
+    doi:10.18653/v1/D17-1035
+Bouthillier, X. et al. (2021). Accounting for variance in machine learning
+    benchmarks. Proceedings of MLSys 3, 747-769.
+Kratzert, F. et al. (2019). HESS 23, 5089-5110. doi:10.5194/hess-23-5089-2019
+Kratzert, F. et al. (2024). HESS 28, 4187-4201. doi:10.5194/hess-28-4187-2024
+Ben Taieb, S., Bontempi, G., Atiya, A.F., Sorjamaa, A. (2012). A review and
+    comparison of strategies for multi-step ahead time series forecasting
+    based on the NN5 forecasting competition. Expert Systems with
+    Applications 39(8), 7067-7083. doi:10.1016/j.eswa.2012.01.039
+
 Author: Luis Camilo López-Rativa
 """
 
@@ -8,27 +24,29 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
 import pandas as pd
 
-from src.models.lstm_model import build_lstm_model, get_callbacks
-from src.utils.data_processing import DataSplits, inverse_transform_target
-from src.utils.metrics import (
-    aggregate_ensemble_metrics,
-    compute_all_metrics,
+from src.models.lstm_model import (
+    build_lstm_model,
+    get_callbacks,
+    save_member_weights,
 )
+from src.utils.data_processing import DataSplits, inverse_transform_target
+from src.utils.metrics import compute_all_metrics
 from src.utils.reproducibility import set_global_seed
 
 logger = logging.getLogger(__name__)
 
+SPLITS = ("train", "valid", "test")
+
 
 @dataclass
 class TrainingConfig:
-    """All training hyperparameters in one structure (config-driven)."""
 
     window_size: int = 365
     lstm_units: tuple = (20, 20)
@@ -42,184 +60,220 @@ class TrainingConfig:
     lr_factor: float = 0.7
     output_activation: str = "relu"
     loss: str = "mse"
+    n_outputs: int = 15          # number of lead times H
+    strategy: str = "direct"     # "direct" (one network per h) or "mimo"
+
+    def arch(self, n_features: int) -> dict:
+        return dict(
+            window_size=self.window_size, n_features=n_features,
+            lstm_units=tuple(self.lstm_units),
+            dropout_rates=tuple(self.dropout_rates),
+            dense_units=tuple(self.dense_units),
+            output_activation=self.output_activation,
+            learning_rate=self.learning_rate, loss=self.loss,
+            n_outputs=1 if self.strategy == "direct" else self.n_outputs,
+        )
+
+
+def weights_file(output_dir, seed: int, h: int | None = None) -> Path:
+    """model_seed_<s>.weights.h5 (MIMO) or model_seed_<s>_h<h>.weights.h5 (direct)."""
+    tag = f"model_seed_{seed}" + (f"_h{h}" if h is not None else "")
+    return Path(output_dir) / f"{tag}.weights.h5"
 
 
 @dataclass
 class EnsembleMember:
-    """Output of a single ensemble member."""
-
     seed: int
-    train_metrics: Dict[str, float]
-    valid_metrics: Dict[str, float]
-    test_metrics: Dict[str, float]
-    history: Dict[str, list]
     weights_path: str
+    epochs_run: int
+    best_epoch: int
+    history: Dict[str, list] = field(default_factory=dict)
 
 
-def _predict_inverse(model, X, scaler_target) -> np.ndarray:
-    """Run model and convert back to original units."""
-    y_scaled = model.predict(X, verbose=0)
-    return inverse_transform_target(y_scaled, scaler_target)
-
-
-def train_single_member(
-    splits: DataSplits,
-    cfg: TrainingConfig,
-    seed: int,
-    output_dir: Path,
-) -> tuple[EnsembleMember, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Train one LSTM with a specific seed and return its metrics + predictions
-    (in original units) for train, validation and test sets.
-    """
+def train_single_member(splits: DataSplits, cfg: TrainingConfig, seed: int,
+                        output_dir: Path, h: int | None = None):
     set_global_seed(seed)
-
     n_features = splits.X_train.shape[2]
-    model = build_lstm_model(
-        window_size=cfg.window_size,
-        n_features=n_features,
-        lstm_units=cfg.lstm_units,
-        dropout_rates=cfg.dropout_rates,
-        dense_units=cfg.dense_units,
-        learning_rate=cfg.learning_rate,
-        output_activation=cfg.output_activation,
-        loss=cfg.loss,
-    )
-
-    weights_path = output_dir / f"model_seed_{seed}.keras"
+    model = build_lstm_model(**cfg.arch(n_features))
+    if h is None:
+        y_tr, y_va = splits.Y_train, splits.Y_valid
+    else:
+        j = list(splits.horizons).index(h)
+        y_tr, y_va = splits.Y_train[:, [j]], splits.Y_valid[:, [j]]
     callbacks = get_callbacks(
         patience_early_stop=cfg.patience_early_stop,
         patience_lr=cfg.patience_lr,
         lr_factor=cfg.lr_factor,
-        checkpoint_path=str(weights_path),
+        checkpoint_path=None,
     )
-
-    logger.info(f"[seed={seed}] Starting training...")
-    history = model.fit(
-        splits.X_train,
-        splits.y_train,
-        validation_data=(splits.X_valid, splits.y_valid),
-        epochs=cfg.epochs,
-        batch_size=cfg.batch_size,
-        callbacks=callbacks,
-        verbose=2,
+    logger.info(f"[seed={seed}{'' if h is None else f', h={h}'}] Starting training "
+                f"({splits.X_train.shape[0]} train / "
+                f"{splits.X_valid.shape[0]} valid samples)...")
+    hist = model.fit(
+        splits.X_train, y_tr,
+        validation_data=(splits.X_valid, y_va),
+        epochs=cfg.epochs, batch_size=cfg.batch_size,
+        callbacks=callbacks, verbose=2,
     )
-
-    # Predictions and inverse-scale
-    y_pred_train = _predict_inverse(model, splits.X_train, splits.scaler_target)
-    y_pred_valid = _predict_inverse(model, splits.X_valid, splits.scaler_target)
-    y_pred_test = _predict_inverse(model, splits.X_test, splits.scaler_target)
-
-    y_train_orig = inverse_transform_target(splits.y_train, splits.scaler_target)
-    y_valid_orig = inverse_transform_target(splits.y_valid, splits.scaler_target)
-    y_test_orig = inverse_transform_target(splits.y_test, splits.scaler_target)
-
-    train_metrics = compute_all_metrics(y_train_orig, y_pred_train)
-    valid_metrics = compute_all_metrics(y_valid_orig, y_pred_valid)
-    test_metrics = compute_all_metrics(y_test_orig, y_pred_test)
-
-    logger.info(
-        f"[seed={seed}] Train NSE={train_metrics['NSE']:.3f}, "
-        f"Valid NSE={valid_metrics['NSE']:.3f}, "
-        f"Test NSE={test_metrics['NSE']:.3f}"
-    )
-
+    weights_path = save_member_weights(model, weights_file(output_dir, seed, h))
+    val = np.asarray(hist.history.get("val_loss", [np.nan]))
     member = EnsembleMember(
-        seed=seed,
-        train_metrics=train_metrics,
-        valid_metrics=valid_metrics,
-        test_metrics=test_metrics,
-        history={k: [float(v) for v in vv] for k, vv in history.history.items()},
-        weights_path=str(weights_path),
+        seed=int(seed), weights_path=str(weights_path),
+        epochs_run=len(val), best_epoch=int(np.nanargmin(val)) + 1,
+        history={k: [float(v) for v in vv] for k, vv in hist.history.items()},
     )
-    return member, y_pred_train, y_pred_valid, y_pred_test
+    y_scaled = model.predict(splits.X_all, verbose=0, batch_size=1024)
+    pred = inverse_transform_target(y_scaled, splits.scaler_target)
+    return member, pred.astype("float32")
 
 
-def train_ensemble(
-    splits: DataSplits,
-    cfg: TrainingConfig,
-    seeds: List[int],
-    output_dir: Path,
-) -> tuple[List[EnsembleMember], Dict[str, np.ndarray]]:
-    """
-    Train N LSTMs with N different seeds and aggregate their predictions.
+def _history_file(output_dir, seed, h=None) -> Path:
+    return Path(output_dir) / (f"history_seed_{seed}" + (f"_h{h}" if h else "") + ".json")
 
-    """
+
+def _train_or_resume(splits, cfg, seed, output_dir, h=None):
+
+    tag = f"seed_{seed}" + (f"_h{h}" if h is not None else "")
+    cache = Path(output_dir) / f"preds_{tag}.npy"
+    hist = _history_file(output_dir, seed, h)
+    if cache.exists() and hist.exists() and weights_file(output_dir, seed, h).exists():
+        logger.info(f"[{tag}] already trained: reloading predictions")
+        with open(hist) as f:
+            m = EnsembleMember(**json.load(f))
+        return m, np.load(cache)
+    m, p = train_single_member(splits, cfg, seed, output_dir, h)
+    with open(hist, "w") as f:
+        json.dump(asdict(m), f)
+    np.save(cache, p)
+    return m, p
+
+
+def train_ensemble(splits: DataSplits, cfg: TrainingConfig, seeds: List[int],
+                   output_dir: Path, only_h: List[int] | None = None):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    members: List[EnsembleMember] = []
-    preds_train, preds_valid, preds_test = [], [], []
-
+    members, preds = [], []
     for i, seed in enumerate(seeds):
-        logger.info(f"=== Ensemble member {i+1}/{len(seeds)} (seed={seed}) ===")
-        member, p_tr, p_va, p_te = train_single_member(
-            splits, cfg, seed, output_dir
-        )
-        members.append(member)
-        preds_train.append(p_tr)
-        preds_valid.append(p_va)
-        preds_test.append(p_te)
+        logger.info(f"=== Ensemble member {i+1}/{len(seeds)} (seed={seed}, "
+                    f"strategy={cfg.strategy}) ===")
+        if cfg.strategy == "direct":
+            hs = [int(h) for h in splits.horizons]
+            if only_h:
+                hs = [h for h in hs if h in set(only_h)]
+            cols, parts = [], []
+            for h in hs:
+                m, p = _train_or_resume(splits, cfg, seed, output_dir, h)
+                cols.append(p[:, 0])
+                parts.append(m)
+            if only_h:
+                continue
+            p = np.stack(cols, axis=1)
+            m = EnsembleMember(
+                seed=int(seed),
+                weights_path=str(output_dir / f"model_seed_{seed}_h{{h}}.weights.h5"),
+                epochs_run=int(sum(x.epochs_run for x in parts)),
+                best_epoch=int(parts[0].best_epoch),
+                history={})
+        elif cfg.strategy == "mimo":
+            m, p = _train_or_resume(splits, cfg, seed, output_dir)
+        else:
+            raise ValueError(f"Unknown strategy {cfg.strategy!r}")
+        members.append(m)
+        preds.append(p)
+    if only_h:
+        return None, None
+    return members, np.stack(preds, axis=0)
 
-    predictions = {
-        "y_pred_train": np.stack(preds_train, axis=0),
-        "y_pred_valid": np.stack(preds_valid, axis=0),
-        "y_pred_test": np.stack(preds_test, axis=0),
-    }
-    return members, predictions
 
-
-def save_ensemble_results(
-    members: List[EnsembleMember],
-    output_dir: Path,
-) -> Dict[str, Dict[str, Dict[str, float]]]:
-    """
-    Persist ensemble metrics to disk in both raw (per-seed) and aggregated
-    (mean ± std) forms. Returns the aggregated summary.
-    """
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    rows = []
-    for m in members:
-        for split, mtr in [
-            ("train", m.train_metrics),
-            ("valid", m.valid_metrics),
-            ("test", m.test_metrics),
-        ]:
-            row = {"seed": m.seed, "split": split, **mtr}
-            rows.append(row)
-    df = pd.DataFrame(rows)
-    df.to_csv(output_dir / "metrics_per_seed.csv", index=False)
-    logger.info(f"Saved per-seed metrics to {output_dir/'metrics_per_seed.csv'}")
-
-    aggregated = {
-        "train": aggregate_ensemble_metrics([m.train_metrics for m in members]),
-        "valid": aggregate_ensemble_metrics([m.valid_metrics for m in members]),
-        "test": aggregate_ensemble_metrics([m.test_metrics for m in members]),
-    }
-    with open(output_dir / "metrics_aggregated.json", "w") as f:
-        json.dump(aggregated, f, indent=2)
-    logger.info(
-        f"Saved aggregated metrics to {output_dir/'metrics_aggregated.json'}"
+def save_predictions(splits: DataSplits, preds: np.ndarray, seeds: List[int],
+                     path: Path) -> None:
+    obs = inverse_transform_target(splits.Y_all, splits.scaler_target)
+    np.savez_compressed(
+        path,
+        issue_dates=splits.issue_all.astype("datetime64[D]").astype(str),
+        horizons=splits.horizons,
+        obs=obs.astype("float32"),
+        preds=preds.astype("float32"),
+        seeds=np.asarray(seeds, dtype=np.int64),
+        train_end=str(splits.train_end), valid_end=str(splits.valid_end),
+        test_end=str(splits.test_end),
     )
+    logger.info(f"Saved all-issue predictions -> {path}")
 
-    # Print summary table to log
-    summary_rows = []
-    for split, agg in aggregated.items():
-        for metric, stats in agg.items():
-            summary_rows.append(
-                {
-                    "split": split,
-                    "metric": metric,
-                    "mean": stats["mean"],
-                    "std": stats["std"],
-                    "min": stats["min"],
-                    "max": stats["max"],
-                }
-            )
-    summary_df = pd.DataFrame(summary_rows)
-    summary_df.to_csv(output_dir / "metrics_summary.csv", index=False)
-    logger.info("\n" + summary_df.to_string(index=False))
 
-    return aggregated
+def metrics_per_member(splits: DataSplits, preds: np.ndarray,
+                       seeds: List[int], q95_threshold: float | None = None) -> pd.DataFrame:
+    obs = inverse_transform_target(splits.Y_all, splits.scaler_target)
+    rows = []
+    for split in SPLITS:
+        mask = splits.split_mask(split)
+        for j, h in enumerate(splits.horizons):
+            m = mask[:, j]
+            for k, seed in enumerate(seeds):
+                met = compute_all_metrics(obs[m, j], preds[k, m, j], q95_threshold)
+                rows.append({"seed": int(seed), "split": split, "h": int(h),
+                             "n_days": int(m.sum()), **met})
+    return pd.DataFrame(rows)
+
+
+def select_members(per_member: pd.DataFrame, min_valid_nse: float = 0.0,
+                   horizon="all") -> List[int]:
+    v = per_member[per_member.split == "valid"]
+    if horizon != "all":
+        hs = [horizon] if np.isscalar(horizon) else list(horizon)
+        v = v[v.h.isin([int(h) for h in hs])]
+    worst = v.groupby("seed").apply(lambda g: g.loc[g.NSE.idxmin(), ["h", "NSE"]])
+    seeds_in_order = list(dict.fromkeys(per_member.seed.astype(int).tolist()))
+    keep = [s for s in seeds_in_order if s in worst.index and worst.loc[s, "NSE"] >= min_valid_nse]
+    for s in seeds_in_order:
+        if s in worst.index and worst.loc[s, "NSE"] < min_valid_nse:
+            logger.warning(
+                f"Member seed={s} excluded: NSE_valid(h={int(worst.loc[s, 'h'])}) = "
+                f"{worst.loc[s, 'NSE']:.3f} < {min_valid_nse}")
+    return keep
+
+
+def selection_criterion(min_valid_nse: float = 0.0, horizon="all") -> str:
+    hs = "every h" if horizon == "all" else f"h={horizon}"
+    return f"NSE_valid >= {min_valid_nse} at {hs}"
+
+
+def aggregate(per_member: pd.DataFrame, retained: List[int]) -> pd.DataFrame:
+    d = per_member[per_member.seed.isin(retained)]
+    metric_cols = [c for c in d.columns if c not in ("seed", "split", "h", "n_days")]
+    g = d.groupby(["split", "h"])
+    out = []
+    for (split, h), grp in g:
+        row = {"split": split, "h": int(h), "n_days": int(grp.n_days.iloc[0]),
+               "n_members": int(len(grp))}
+        for c in metric_cols:
+            v = grp[c].astype(float).dropna()
+            row[f"{c}_mean"] = float(v.mean()) if len(v) else np.nan
+            row[f"{c}_sd"] = float(v.std(ddof=1)) if len(v) > 1 else 0.0
+            row[f"{c}_min"] = float(v.min()) if len(v) else np.nan
+            row[f"{c}_max"] = float(v.max()) if len(v) else np.nan
+        out.append(row)
+    res = pd.DataFrame(out)
+    order = {s: i for i, s in enumerate(SPLITS)}
+    return res.sort_values(["split", "h"], key=lambda c: c.map(order)
+                           if c.name == "split" else c).reset_index(drop=True)
+
+
+def envelope_coverage(splits: DataSplits, preds: np.ndarray,
+                      retained_idx: List[int], split: str = "test",
+                      h: int = 1, q_lo: float = 0.05, q_hi: float = 0.95,
+                      q95_threshold: float | None = None) -> Dict[str, float]:
+    obs = inverse_transform_target(splits.Y_all, splits.scaler_target)
+    j = h - 1
+    m = splits.split_mask(split)[:, j]
+    p = preds[retained_idx][:, m, j]
+    lo, hi = np.quantile(p, q_lo, axis=0), np.quantile(p, q_hi, axis=0)
+    o = obs[m, j]
+    inside = (o >= lo) & (o <= hi)
+    out = {"split": split, "h": h, "n_days": int(m.sum()),
+           "coverage_5_95": float(np.mean(inside))}
+    thr = np.quantile(o, 0.95) if q95_threshold is None else q95_threshold
+    hi_days = o >= thr
+    out["coverage_5_95_q95days"] = float(np.mean(inside[hi_days]))
+    out["n_q95days"] = int(hi_days.sum())
+    return out

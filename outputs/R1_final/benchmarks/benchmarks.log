@@ -1,0 +1,65 @@
+2026-11-07 22:38:52,783 | Loaded data from data/processed/DATA26_v3.csv: 24962 rows, 16 columns, range 1958-01-01 -> 2026-05-05
+2026-11-07 22:38:52,982 | NSE_q95 threshold: benchmark record 1690.0, LSTM run 1700.0; the LSTM value is used for every model
+2026-11-07 22:43:20,045 | h=1 done (2657 test days)
+2026-11-07 22:43:38,637 | h=2 done (2656 test days)
+2026-11-07 22:44:06,294 | h=3 done (2655 test days)
+2026-11-07 22:44:36,338 | h=4 done (2654 test days)
+2026-11-07 22:45:05,337 | h=5 done (2653 test days)
+2026-11-07 22:45:34,510 | h=6 done (2652 test days)
+2026-11-07 22:49:21,668 | h=7 done (2651 test days)
+2026-11-07 22:49:39,792 | h=8 done (2650 test days)
+2026-11-07 22:49:58,068 | h=9 done (2650 test days)
+2026-11-07 22:50:15,625 | h=10 done (2650 test days)
+2026-11-07 22:50:31,847 | h=11 done (2650 test days)
+2026-11-07 22:50:53,476 | h=12 done (2650 test days)
+2026-11-07 22:51:12,624 | h=13 done (2650 test days)
+2026-11-07 22:51:28,020 | h=14 done (2650 test days)
+2026-11-07 22:51:56,021 | h=15 done (2650 test days)
+2026-11-07 22:51:56,124 | LSTM h=1: 2657 of 2658 test days (those of the references)
+2026-11-07 22:51:56,222 | LSTM h=2: 2656 of 2658 test days (those of the references)
+2026-11-07 22:51:56,318 | LSTM h=3: 2655 of 2658 test days (those of the references)
+2026-11-07 22:51:56,381 | LSTM h=4: 2654 of 2658 test days (those of the references)
+2026-11-07 22:51:56,417 | LSTM h=5: 2653 of 2658 test days (those of the references)
+2026-11-07 22:51:56,449 | LSTM h=6: 2652 of 2658 test days (those of the references)
+2026-11-07 22:51:56,478 | LSTM h=7: 2651 of 2658 test days (those of the references)
+2026-11-07 22:51:56,506 | LSTM h=8: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,537 | LSTM h=9: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,576 | LSTM h=10: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,621 | LSTM h=11: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,685 | LSTM h=12: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,770 | LSTM h=13: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,819 | LSTM h=14: 2650 of 2658 test days (those of the references)
+2026-11-07 22:51:56,849 | LSTM h=15: 2650 of 2658 test days (those of the references)
+2026-11-07 22:52:07,478 | Saved figure -> outputs\R1_final\figures\figS12_coverage_levels (pdf, tiff, png)
+2026-11-07 22:52:07,588 | 
+                  Model  h (d)  n days           NSE          KGE' RMSE (m3/s)    PBIAS (%)        NSE_q95
+LSTM ensemble (no Q_FM)      1    2657 0.980 ± 0.002 0.968 ± 0.008  79.9 ± 4.0 -2.09 ± 0.50  0.873 ± 0.022
+            MLR (+Q_FM)      1    2657         0.991         0.984        53.3        -1.36          0.908
+          MLR (no Q_FM)      1    2657         0.973         0.942        93.5        -4.23          0.847
+            Persistence      1    2657         0.978         0.989        84.5        -0.05          0.714
+             RF (+Q_FM)      1    2657         0.992         0.993        49.7        -0.32          0.927
+           RF (no Q_FM)      1    2657         0.969         0.944       101.2        -4.18          0.808
+LSTM ensemble (no Q_FM)      2    2656 0.970 ± 0.005 0.957 ± 0.011  98.8 ± 7.4 -1.84 ± 0.72  0.726 ± 0.052
+            MLR (+Q_FM)      2    2656         0.975         0.964        90.2        -2.71          0.718
+          MLR (no Q_FM)      2    2656         0.975         0.947        90.9        -4.05          0.790
+            Persistence      2    2656         0.932         0.966       149.5        -0.11          0.096
+             RF (+Q_FM)      2    2656         0.981         0.984        78.2        -0.75          0.802
+           RF (no Q_FM)      2    2656         0.971         0.946        98.1        -4.07          0.761
+LSTM ensemble (no Q_FM)      4    2654 0.907 ± 0.007 0.917 ± 0.012 174.7 ± 6.3  0.09 ± 1.27 -0.114 ± 0.089
+            MLR (+Q_FM)      4    2654         0.895         0.910       185.4        -3.51         -0.351
+          MLR (no Q_FM)      4    2654         0.894         0.903       186.0        -4.23         -0.334
+            Persistence      4    2654         0.844         0.922       225.5        -0.24         -0.975
+             RF (+Q_FM)      4    2654         0.907         0.923       174.6        -1.06         -0.067
+           RF (no Q_FM)      4    2654         0.903         0.907       177.7        -3.64         -0.057
+LSTM ensemble (no Q_FM)      7    2651 0.823 ± 0.007 0.855 ± 0.018 240.0 ± 5.0  3.06 ± 1.38 -1.163 ± 0.115
+            MLR (+Q_FM)      7    2651         0.814         0.840       246.2        -3.85         -1.221
+          MLR (no Q_FM)      7    2651         0.811         0.833       248.3        -4.65         -1.245
+            Persistence      7    2651         0.762         0.881       278.5        -0.52         -1.757
+             RF (+Q_FM)      7    2651         0.824         0.848       239.6        -0.42         -1.099
+           RF (no Q_FM)      7    2651         0.817         0.839       244.0        -2.81         -1.014
+LSTM ensemble (no Q_FM)     15    2650 0.730 ± 0.010 0.795 ± 0.008 297.1 ± 5.5  8.95 ± 1.48 -2.091 ± 0.137
+            MLR (+Q_FM)     15    2650         0.686         0.719       320.6        -3.54         -2.203
+          MLR (no Q_FM)     15    2650         0.686         0.715       320.6        -4.38         -2.151
+            Persistence     15    2650         0.591         0.796       366.1        -0.55         -2.512
+             RF (+Q_FM)     15    2650         0.687         0.725       320.0         0.69         -2.446
+           RF (no Q_FM)     15    2650         0.677         0.718       325.0        -0.72         -2.452

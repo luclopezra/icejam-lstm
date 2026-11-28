@@ -1,204 +1,161 @@
-# Ice-Jam LSTM + Stochastic Flood Forecasting
+# icejam-lstm
 
-Reproducible end-to-end framework for ice-jam flood prediction on the Athabasca River at Fort McMurray, Alberta, Canada.
+Code for coupling daily discharge forecasts from an ensemble of Long Short-Term
+Memory (LSTM) networks with a stochastic machine learning model of ice-jam
+water levels, applied to the Athabasca River at Fort McMurray (Alberta,
+Canada).
 
-This repository accompanies the manuscript **"Integrating Long Short-Term Memory streamflow Forecasts into a Machine Learning Model for Ice Jam Flood Prediction"** submitted to the *Journal of Hydrology*. 
+1. An ensemble of LSTM networks forecasts the daily discharge at Fort McMurray
+   (gauge 07DA001) 1–15 days ahead from upstream discharge (07BE001, 07CD001)
+   and ERA5 reanalysis variables, without the discharge of the target gauge.
+2. The forecasts issued on one date define a discharge interval. A Monte Carlo
+   model samples the discharge in that interval and the river ice parameters,
+   and an emulator of the RIVICE hydraulic model (Kowshal et al., 2025) gives
+   the distribution of the jam water level at the Athabasca–Clearwater
+   confluence, conditional on a jam forming.
+
+Version history: `v1.0.0` is the code of the original submission to *Journal
+of Hydrology*; `v2.0.0` is the code of the revised manuscript.
+
+## Installation
+
+```bash
+conda env create -f environment.yml
+conda activate icejam
+```
+
+Python 3.11, TensorFlow 2.10–2.15 and scikit-learn 1.6.1 (the version stored in
+the emulator file). `requirements.txt` lists the same packages for pip.
+
+## Repository layout
+
+```
+config/            settings of every step (YAML)
+  config.yaml        LSTM: predictors, window, architecture, partitions, member filter
+  data_sources.yaml  input files, stations, ERA5 box, datum of 07DA001
+  icejam_config.yaml ice-jam model: emulator, parameter ranges, GEV, domain
+  scenarios.yaml     analysed days, issue dates and sensitivity runs
+src/               library code
+  data/              readers (HYDAT, Water Office, ERA5), dataset assembly
+  models/            LSTM architecture
+  training/          ensemble training, partitions, member filter
+  evaluation/        metrics and plots of the discharge forecasts
+  integration/       Monte Carlo sampling, emulator, water-level statistics
+  utils/             metrics, figure style, I/O
+scripts/           command-line entry points (python -m scripts.<name>)
+tests/             unit tests (pytest)
+data/raw/          emulator and RIVICE cross-sections (third-party, see below)
+data/processed/    input table DATA26_v3.csv, its manifest (SHA-256) and QC
+data/external/     downloads; each folder has a README with the source
+outputs/R1_final/  results of the run used in the article
+```
+
+## Data
+
+| Data | In this repository | Source |
+|---|---|---|
+| Daily discharge and levels, approved (HYDAT, version of 2026-10-19) | No (1.3 GB) | Environment and Climate Change Canada; see `DATA_SOURCES.md` |
+| Real-time discharge and levels of 2026 (Water Office) | Yes, `data/external/wsc_realtime/` | Environment and Climate Change Canada.  |
+| ERA5 single levels, hourly | No (131 MB) | Copernicus Climate Change Service; request script `scripts/era5_cds_request.py` |
+| CHIRPS v3 daily precipitation, box average | Yes, `data/processed/chirps_v3_box_daily.csv` | Climate Hazards Center |
+| Input table `DATA26_v3.csv` (1958–2026) | Yes | Built by `scripts/build_dataset.py` |
+| 07BE001 daily means, 11 March – 1 May 2026 | **Withheld** | Government of Alberta (rivers.alberta.ca) |
+
+
 
 ## Pipeline
 
 ```
-        ┌─────────────────────────────────────────────────────────┐
-        │  STAGE 1 — LSTM ensemble streamflow forecasting         │
-        │  (scripts/run_ensemble_training.py + run_forecast.py)   │
-        │                                                         │
-        │  • Ensemble of N LSTMs trained with N different seeds   │
-        │  • Reports mean ± std of all metrics                    │
-        │  • Outputs daily Q predictions per ensemble member      │
-        └────────────────────────────┬────────────────────────────┘
-                                     │
-                                     │  forecasts.csv
-                                     │  (one column per ensemble member)
-                                     ▼
-        ┌─────────────────────────────────────────────────────────┐
-        │  STAGE 2 — Stochastic + ML ice-jam water-level forecast │
-        │  (scripts/run_icejam_prediction.py)                     │
-        │                                                         │
-        │  • 4-day moving window on LSTM ensemble                 │
-        │  • Monte-Carlo sampling (Q, Vice, ice parameters, toe)  │
-        │  • DTR + AdaBoost regressor (trained_model.pkl)         │
-        │  • Water level distribution + exceedance probability    │
-        └─────────────────────────────────────────────────────────┘
-```
-## Project structure
-
-```
-icejam-lstm/
-├── config/
-│   ├── config.yaml              # LSTM training configuration
-│   ├── icejam_config.yaml       # Stochastic + ML model configuration
-│   └── scenarios.yaml           # Per-date boundary conditions
-├── data/
-│   └── raw/                     # Place input CSV + trained_model.pkl here
-├── outputs/                     # Each run creates a sub-folder here
-├── scripts/
-│   ├── run_ensemble_training.py # Stage 1a: train LSTM ensemble
-│   ├── run_forecast.py          # Stage 1b: generate forecasts
-│   └── run_icejam_prediction.py # Stage 2: ice-jam water-level prediction
-├── src/
-│   ├── utils/
-│   │   ├── reproducibility.py   # Seed control
-│   │   ├── metrics.py           # Hydrological metrics
-│   │   ├── data_processing.py   # Loading, scaling, windowing
-│   │   └── config.py
-│   ├── models/lstm_model.py
-│   ├── training/ensemble.py     # LSTM ensemble training loop
-│   ├── evaluation/              # LSTM diagnostics
-│   │   ├── plotting.py
-│   │   └── feature_importance.py
-│   └── integration/             # Stochastic + ML ice-jam model
-│       ├── stochastic_model.py  # Monte-Carlo scenario engine
-│       ├── scenario_builder.py  # LSTM forecasts -> scenario inputs
-│       └── plotting.py          # Scenario / water-level plots
-├── tests/
-│   ├── smoke_test.py            # End-to-end LSTM pipeline test
-│   └── smoke_test_integration.py# End-to-end integration test
-├── requirements.txt
-├── LICENSE
-└── README.md
+ official data (HYDAT, Water Office, ERA5)
+        │  scripts/build_dataset.py
+        ▼
+ data/processed/DATA26_v3.csv  (+ manifest, QC, levels of 07DA001 in CGVD2013)
+        │  scripts/run_ensemble_training.py
+        ▼
+ LSTM ensemble: 10 seeds × one network per lead time (direct strategy),
+ 365-day window, targets Q(t+1 … t+15), purged partitions by target date,
+ members retained by their validation NSE  ──►  predictions_all_issues.npz
+        │                 │
+        │                 ▼  make_lstm_outputs / run_feature_importance / run_benchmarks
+        │            skill by lead time, feature importance, reference models
+        ▼
+ scripts/run_icejam_prediction.py
+   forecasts of one issue date → discharge interval [Q_min, Q_max]
+   → Q ~ GEV (L-moments) truncated to the interval and to the emulator domain
+   → ice volume rate and width = f(Q), 10 river ice parameters, toe location
+   → emulator (AdaBoost.R2) → distribution of the water level at the confluence
+   → comparison with the level observed downstream at 07DA001 (lower bound)
 ```
 
-## Installation
-
-Tested with Python 3.10 and 3.11 on Linux, macOS, and Windows.
+Run everything:
 
 ```bash
-git clone https://github.com/<your-username>/icejam-lstm.git
-cd icejam-lstm
-python -m venv .venv
-# Linux/macOS:
-source .venv/bin/activate
-# Windows (PowerShell):
-.venv\Scripts\Activate.ps1
-
-pip install --upgrade pip
-pip install -r requirements.txt
+python -m scripts.run_all --run-name R1_final
 ```
 
-## Input data
-
-Place these two artifacts in `data/raw/`:
-
-1. **`DATA26.csv`** — merged HYDAT + ERA5 + GEPS daily time series, with columns:
-   `Year, Month, Day, Qobs_fortmcmurray, Qobs_athabasca, Qobs_clearwater, tsn, d2m, t2m, sd, sp, u10, v10, cddm`.
-
-   > **Note:** You may replace `DATA26.csv` with another dataset, provided it is modified to match the required column names, structure, and format expected by the code.
-
-2. **`trained_model.pkl`** — pre-trained DTR + AdaBoost regressor for water-level prediction from ice-jam parameters (Kowshal et al., 2025). Feature order (must match): `PS, ST, Vice, x, PC, FT, h, Vd, Ve, n8, K1, K2, Q, W`.
-
-## Running the full pipeline
-
-### Stage 1a — Train the LSTM ensemble
+or step by step:
 
 ```bash
-python -m scripts.run_ensemble_training --config config/config.yaml
+python -m scripts.build_dataset --sources config/data_sources.yaml
+python -m scripts.run_ensemble_training --config config/config.yaml --run-name R1_final
+#   150 networks, resumable; to share the work between processes:
+#   ... --only-h 1 2 3 4 5   (process 1), ... --only-h 6 7 8 9 10 (process 2), ...
+#   then once more without --only-h to assemble the ensemble
+python -m scripts.make_lstm_outputs      --run-dir outputs/R1_final
+python -m scripts.run_feature_importance --run-dir outputs/R1_final
+python -m scripts.run_benchmarks --config config/config.yaml --lstm-run outputs/R1_final --output-dir outputs/R1_final/benchmarks
+python -m scripts.run_icejam_prediction  --run-dir outputs/R1_final
+python -m scripts.run_lag_analysis --output-dir outputs/R1_final/lag_analysis
+python -m scripts.make_regime_table --input data/processed/DATA26_v3.csv --out outputs/R1_final/regime/tableS1_regime.csv
+python -m scripts.make_manuscript_numbers --run-dir outputs/R1_final
+python -m scripts.verify_consistency --run-dir outputs/R1_final
 ```
 
-This produces `outputs/run_YYYYMMDD_HHMMSS/` containing models, metrics, and diagnostic plots.
+To apply the member filter of a configuration to a finished run without
+retraining: `python -m scripts.run_ensemble_training --config config/config.yaml --reselect outputs/<run>`.
 
-### Stage 1b — Generate LSTM forecasts for the breakup window
+Training takes about 35 h. The trained networks of the article are in
+`outputs/R1_final/models/`, so the later steps can be run without retraining.
 
-```bash
-python -m scripts.run_forecast \
-    --run-dir outputs/run_YYYYMMDD_HHMMSS \
-    --start-date 2025-04-10 \
-    --end-date 2025-04-24
-```
+## Results included (`outputs/R1_final/`)
 
-This produces `forecasts.csv` with one column per ensemble member plus mean / std / quantile summaries.
-
-### Stage 2 — Ice-jam water-level prediction
-
-Edit `config/scenarios.yaml` to set per-date boundary conditions (ice-jam toe range, observed water-level range, critical level), then:
-
-```bash
-python -m scripts.run_icejam_prediction \
-    --forecasts outputs/run_YYYYMMDD_HHMMSS/forecasts.csv \
-    --scenarios config/scenarios.yaml \
-    --icejam-config config/icejam_config.yaml \
-    --output-dir outputs/run_YYYYMMDD_HHMMSS/icejam
-```
-
-Outputs (`outputs/.../icejam/`):
-
-```
-├── icejam_summary.csv               # One row per date with predicted WL statistics
-├── icejam_run.log
-├── per_scenario/
-│   ├── predictions_<date>.csv       # All 1000 Monte-Carlo samples for each date
-│   └── ...
-└── figures/
-    ├── params_<date>.png            # Ice-jam parameter distributions
-    ├── result_<date>.png            # 5-panel figure 
-    └── summary_across_dates.png     # Cross-date WL envelope
-```
-
-The summary CSV includes for each date:
-
-| Column | Meaning |
+| Folder or file | Content |
 |---|---|
-| `wl_mean`, `wl_median`, `wl_std` | Distribution statistics of predicted water level |
-| `wl_q05`, `wl_q10`, `wl_q90`, `wl_q95` | Quantiles |
-| `wl_p_exceed_obs_max` | P( WL > observed max ) — flood probability |
-| `wl_p_exceed_actual` | P( WL > critical / reference level ) |
+| `models/` | weights of the 150 networks (10 seeds × 15 lead times) |
+| `metrics/`, `tables/` | skill by partition and lead time, feature importance |
+| `benchmarks/` | persistence, multiple linear regression and random forest by lead time |
+| `icejam/tables/` | water-level statistics, sensitivity runs, variance shares, emulator description |
+| `icejam/per_scenario/` | the 1,000 Monte Carlo samples and predicted levels of each scenario |
+| `lag_analysis/`, `regime/` | end of ice effects at the two gauges; monthly regime |
+| `manuscript_numbers.md` | every number quoted in the article, with the file it comes from |
 
-## End-to-end uncertainty propagation
 
-The Q range `[Min_flow, Max_flow]` fed into each Monte-Carlo scenario can be defined two ways (set `window.use_full_ensemble` in `icejam_config.yaml`):
 
-1. `true` (default, recommended): pool **all** LSTM ensemble members within the 4-day window. This propagates LSTM epistemic uncertainty into the stochastic model.
-2. `false`: use only the ensemble-mean trace. This reproduces the original paper exactly.
-
-Switching between the two lets you quantify how much of the predicted water-level uncertainty comes from the LSTM vs the stochastic ice-jam parameters – a useful diagnostic to add to the manuscript.
-
-## How this repository addresses peer-review concerns
-
-| Reviewer concern | How this code addresses it |
-|---|---|
-| Random seed and reproducibility | `src/utils/reproducibility.py` fixes seeds across NumPy, Python `random`, TensorFlow, and `PYTHONHASHSEED`, and enables `enable_op_determinism()`. Seeds derived from a single `base_seed`. |
-| Single-run metrics may be cherry-picked | `src/training/ensemble.py` trains N independent LSTMs and reports mean ± std of metrics. |
-| Potentially inflated metrics due to data leakage | `forecast_horizon` parameter makes the prediction lead time explicit. |
-| Only NSE/KGE reported | `compute_all_metrics()` returns NSE, KGE, RMSE, MAE, PBIAS, peak-flow error, high-flow NSE. |
-| Missing scatter / residual diagnostics | `src/evaluation/plotting.py` adds 1:1 scatter and residual plots. |
-| Lack of architectural detail in manuscript | All hyperparameters externalized in `config/*.yaml`; each run logs `config_used.json`. |
-| Feature importance based on a single shuffle | `permutation_importance()` repeats N times and reports mean ± std of ΔMSE. |
-| Hard-coded constants in `forecasting_parameter()` | GEV parameters, Vice equation, ice-parameter ranges all moved to `icejam_config.yaml`. |
-| No uncertainty propagation to water levels | LSTM ensemble feeds the stochastic model; predicted water levels include both LSTM and Monte-Carlo uncertainty. |
-
-## Smoke tests
-
-Two end-to-end tests verify the pipeline without requiring real data:
+## Tests
 
 ```bash
-# LSTM-only pipeline test
-python tests/smoke_test.py
-
-# Full integration test (uses the real trained_model.pkl)
-python tests/smoke_test_integration.py
+python -m pytest -q tests
 ```
+
+## Licence and third-party files
+
+The code is released under the MIT licence (`LICENSE`).
+
+The files in `data/raw/` are **not** covered by the MIT licence:
+
+- `trained_model.pkl`, the emulator of the stochastic ice-jam model, and
+- `toe.xlsx`, the RIVICE cross-sections of the modelled reach,
+
+belong to the authors of Kowshal et al. (2025) and are redistributed with
+their permission. Cite Kowshal et al. (2025) when you use them:
+
+> Kowshal, A., Das, A., & Lindenschmidt, K.-E. (2025). Ice-jam flood predictions
+> using an interpretable machine learning approach. *Environmental Modelling &
+> Software*, 192, 106534. https://doi.org/10.1016/j.envsoft.2025.106534
+
+The external data keep the terms of their providers (see `DATA_SOURCES.md`).
 
 ## Citation
 
-If you use this code, please cite the accompanying manuscript:
-
-> López-Rativa, L.C., Das, A., Kowshal, A., Morales-Marín, L.A., Lindenschmidt, K.-E. (2026). Integrating Long Short-Term Memory streamflow Forecasts into a Machine Learning Model for Ice Jam Flood Prediction. *Journal of Hydrology* (under review).
-
-## Key references
-
-- Hochreiter, S., & Schmidhuber, J. (1997). Long short-term memory. *Neural Computation*, 9(8), 1735–1780.
-- Kratzert, F., Gauch, M., Klotz, D., & Nearing, G. (2024). HESS Opinions: Never train a Long Short-Term Memory (LSTM) network on a single basin. *Hydrology and Earth System Sciences*, 28, 4187–4201.
-- Kowshal, A., Das, A., & Lindenschmidt, K.-E. (2025). Ice-jam flood predictions using an interpretable machine learning approach. *Environmental Modelling & Software*, 192, 106534.
-- Hersbach, H. et al. (2020). The ERA5 global reanalysis. *Quarterly Journal of the Royal Meteorological Society*, 146(730), 1999–2049.
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+Cite the Zenodo record of the version you use. All versions:
+https://doi.org/10.5281/zenodo.21339177

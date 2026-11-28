@@ -3,10 +3,7 @@ Reproducibility utilities for LSTM training.
 
 This module implements rigorous seed control across all stochastic sources
 (NumPy, Python random, TensorFlow, environment hash) to ensure that LSTM
-training runs are fully reproducible. This addresses a critical requirement
-in machine learning hydrology (Kratzert et al., 2024) and is essential for
-peer review and publication.
-
+training runs can be repeated. 
 Author: Luis Camilo López-Rativa
 """
 
@@ -26,6 +23,24 @@ def set_global_seed(seed: int = 42, deterministic_ops: bool = True) -> None:
     """
     Set seeds across all stochastic sources to ensure reproducibility.
 
+    Parameters
+    ----------
+    seed : int
+        Seed value to use across all random number generators.
+    deterministic_ops : bool
+        If True, configures TensorFlow to use deterministic GPU operations.
+        Note: This may slow down training but ensures bit-exact reproducibility.
+
+    Notes
+    -----
+    This function controls:
+        - Python's built-in ``random`` module
+        - NumPy's random number generator
+        - TensorFlow's random ops (CPU and GPU)
+        - Python hash seed (set via PYTHONHASHSEED)
+
+    For full reproducibility across machines, the same TensorFlow version,
+    CUDA version, and cuDNN version must be used.
     """
     # Python built-in random
     random.seed(seed)
@@ -43,7 +58,7 @@ def set_global_seed(seed: int = 42, deterministic_ops: bool = True) -> None:
         tf.random.set_seed(seed)
 
         if deterministic_ops:
-            
+            # Available from TF 2.8+; ensures GPU op determinism
             try:
                 tf.config.experimental.enable_op_determinism()
                 logger.info("TensorFlow deterministic ops ENABLED.")
@@ -64,6 +79,22 @@ def set_global_seed(seed: int = 42, deterministic_ops: bool = True) -> None:
 def get_seed_list(n_seeds: int, base_seed: int = 42) -> list[int]:
     """
     Generate a deterministic list of seeds for ensemble training.
+
+    Using a base seed to derive other seeds (rather than arbitrary integers)
+    ensures that the entire ensemble experiment is reproducible from a
+    single configuration value.
+
+    Parameters
+    ----------
+    n_seeds : int
+        Number of seeds to generate (= ensemble size).
+    base_seed : int
+        Base seed from which derived seeds are generated.
+
+    Returns
+    -------
+    list of int
+        List of ``n_seeds`` integer seeds.
     """
     rng = np.random.default_rng(base_seed)
     seeds = rng.integers(low=0, high=2**31 - 1, size=n_seeds).tolist()

@@ -1,15 +1,11 @@
 """
-scripts/plot_feature_importance.py
+Figure 5 - permutation feature importance.
 
 Usage
 -----
-    python -m scripts.plot_feature_importance \\
-        --csv outputs/run_YYYYMMDD_HHMMSS/feature_importance.csv \\
-        [--out outputs/run_YYYYMMDD_HHMMSS/figures/feature_importance.png]
-
-Author: Luis Camilo López-Rativa
+    python -m scripts.plot_feature_importance \
+        --csv outputs/<run>/metrics/feature_importance.csv [--h 1]
 """
-
 from __future__ import annotations
 
 import argparse
@@ -19,170 +15,99 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.patches import Patch
+
+from src.utils import figstyle as fs
 
 logger = logging.getLogger("plot_feature_importance")
+fs.apply()
 
-
-# Display names for the predictor variables 
 DISPLAY_NAMES = {
-    "Qobs_athabasca":  "Q  Athabasca (07BE001)",
-    "Qobs_clearwater": "Q  Clearwater (07DC001)",
-    "Qobs_fortmcmurray": "Q  Fort McMurray",
-    "t2m":             "T₂ₘ (air temperature)",
-    "d2m":             "T_d  (dewpoint)",
-    "tsn":             "T_snow (snow temperature)",
-    "sd":              "SD  (snow depth)",
-    "sp":              "P_s (surface pressure)",
-    "u10":             "u₁₀ (zonal wind)",
-    "v10":             "v₁₀ (meridional wind)",
-    "cddm":            "CDDM (cum. melt deg.-days)",
+    "Qobs_athabasca": "Q Athabasca (07BE001)",
+    "Qobs_clearwater": "Q Clearwater (07CD001)",
+    "t2m": "Air temperature (t2m)",
+    "d2m": "Dewpoint (d2m)",
+    "tsn": "Snow-layer temp. (tsn)",
+    "sd": "Snow depth (sd)",
+    "sp": "Surface pressure (sp)",
+    "u10": "Zonal wind (u10)",
+    "v10": "Meridional wind (v10)",
 }
+METEO = ["t2m", "d2m", "tsn", "sd", "sp", "u10", "v10"]
+DARK, LIGHT = "#1f4e79", "#b3b3b3"
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        description="Plot LSTM permutation feature importance."
-    )
-    p.add_argument("--csv", type=str, required=True,
-                   help="Path to feature_importance.csv")
-    p.add_argument("--out", type=str, default=None,
-                   help="Output PNG path. Default: <csv-dir>/feature_importance.png")
-    p.add_argument("--dpi", type=int, default=200,
-                   help="Output resolution (default 200 dpi)")
-    return p.parse_args()
-
-
-def load_and_prepare(csv_path: Path) -> pd.DataFrame:
-    """Load CSV, add display names and significance flag, sort by mean ΔMSE."""
-    df = pd.read_csv(csv_path)
-    required = {"feature", "mean_delta_mse", "std_delta_mse"}
-    missing = required - set(df.columns)
-    if missing:
-        raise ValueError(f"CSV is missing required columns: {missing}")
-
+def plot_two_panel(agg: pd.DataFrame, out_base, h: int = 1,
+                   n_members: int | None = None) -> None:
+    df = agg.copy().sort_values("mean_delta_mse", ascending=False)
     df["display"] = df["feature"].map(DISPLAY_NAMES).fillna(df["feature"])
+    lo = (df["mean_delta_mse"] - df["min_member"]).clip(lower=0)
+    hi = (df["max_member"] - df["mean_delta_mse"]).clip(lower=0)
+    colors = np.where(df["all_members_positive"], DARK, LIGHT)
+    nm = n_members if n_members is not None else int(df["n_members"].max())
 
-    df["significant"] = df["mean_delta_mse"].abs() > df["std_delta_mse"]
-    df["positive_significant"] = (
-        df["mean_delta_mse"] > df["std_delta_mse"]
-    )
-
-    df = df.sort_values("mean_delta_mse", ascending=False).reset_index(drop=True)
-    return df
-
-
-def plot_two_panel(df: pd.DataFrame, out_path: Path, dpi: int) -> None:
-    """
-    Build a two-panel figure:
-        Left  — all features, log-x axis
-        Right — meteorology only (zoom), linear-x axis
-    """
     fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=(13, 6), width_ratios=[1.0, 1.1], layout="constrained"
-    )
-
-
-    df_full = df.copy()
-   
-    df_full["plot_value"] = df_full["mean_delta_mse"].clip(lower=1e-7)
-    colors = np.where(
-        df_full["positive_significant"], "#1f4e79", "#a6a6a6"
-    )
-    y_pos = np.arange(len(df_full))
-    ax1.barh(
-        y_pos,
-        df_full["plot_value"],
-        xerr=df_full["std_delta_mse"],
-        color=colors,
-        edgecolor="black",
-        linewidth=0.5,
-        error_kw=dict(ecolor="black", lw=1.0, capsize=3, alpha=0.7),
-    )
-    ax1.set_yticks(y_pos)
-    ax1.set_yticklabels(df_full["display"], fontsize=9)
+        1, 2, figsize=(fs.WIDTH_DOUBLE, 0.5 * fs.WIDTH_DOUBLE),
+        gridspec_kw={"width_ratios": [1.0, 1.0]})
+    y = np.arange(len(df))
+    pos = df["mean_delta_mse"] > 0
+    floor = max(df.loc[pos, "mean_delta_mse"].min() / 10, 1e-7) if pos.any() else 1e-7
+    vals = df["mean_delta_mse"].where(pos, np.nan)
+    lo_log = np.minimum(lo, vals - floor)            # keep whisker above the axis floor
+    ax1.barh(y, vals, xerr=[lo_log.fillna(0), hi.where(pos, 0)], color=colors,
+             edgecolor="black", lw=0.4, error_kw=dict(ecolor="black", lw=0.8, capsize=2.5))
+    neg = ~pos
+    handles_extra = []
+    if neg.any():
+        hm, = ax1.plot(np.full(neg.sum(), floor * 1.5), y[neg.to_numpy()], "o",
+                       mfc="white", mec="black", ms=4, label="Mean ΔMSE ≤ 0 (value in panel b)")
+        handles_extra.append(hm)
+    ax1.set_yticks(y)
+    ax1.set_yticklabels(df["display"])
     ax1.invert_yaxis()
     ax1.set_xscale("log")
-    ax1.set_xlabel(r"$\Delta$MSE (log scale)", fontsize=11)
-    ax1.set_title("(a) All predictors", fontsize=11, fontweight="bold")
-    ax1.axvline(0, color="black", linewidth=0.8, alpha=0.4)
-    ax1.grid(axis="x", which="both", alpha=0.25, linestyle="--")
-    ax1.set_axisbelow(True)
+    ax1.set_xlim(left=floor)
+    ax1.set_xlabel(r"$\Delta$MSE (scaled units, log scale)")
+    ax1.set_title("(a) All predictors")
+    ax1.grid(axis="x", which="both", alpha=0.25, ls="--")
 
-    meteo_keys = ["t2m", "d2m", "tsn", "sd", "sp", "u10", "v10", "cddm"]
-    df_meteo = df[df["feature"].isin(meteo_keys)].copy()
-    df_meteo = df_meteo.sort_values("mean_delta_mse", ascending=False).reset_index(drop=True)
-
-    scale = 1e4
-    df_meteo["value_scaled"] = df_meteo["mean_delta_mse"] * scale
-    df_meteo["err_scaled"]   = df_meteo["std_delta_mse"] * scale
-
-    colors_meteo = np.where(
-        df_meteo["positive_significant"], "#1f4e79", "#a6a6a6"
-    )
-    y_pos = np.arange(len(df_meteo))
-    ax2.barh(
-        y_pos,
-        df_meteo["value_scaled"],
-        xerr=df_meteo["err_scaled"],
-        color=colors_meteo,
-        edgecolor="black",
-        linewidth=0.5,
-        error_kw=dict(ecolor="black", lw=1.0, capsize=3, alpha=0.7),
-    )
-    ax2.set_yticks(y_pos)
-    ax2.set_yticklabels(df_meteo["display"], fontsize=9)
+    dm = df[df.feature.isin(METEO)].sort_values("mean_delta_mse", ascending=False)
+    y2 = np.arange(len(dm))
+    lo2 = (dm["mean_delta_mse"] - dm["min_member"]).clip(lower=0) * 1e4
+    hi2 = (dm["max_member"] - dm["mean_delta_mse"]).clip(lower=0) * 1e4
+    ax2.barh(y2, dm["mean_delta_mse"] * 1e4, xerr=[lo2, hi2],
+             color=np.where(dm["all_members_positive"], DARK, LIGHT),
+             edgecolor="black", lw=0.4, error_kw=dict(ecolor="black", lw=0.8, capsize=2.5))
+    ax2.set_yticks(y2)
+    ax2.set_yticklabels(dm["display"])
     ax2.invert_yaxis()
-    ax2.set_xlabel(r"$\Delta$MSE  ($\times 10^{-4}$, linear scale)", fontsize=11)
-    ax2.set_title("(b) Meteorological predictors — zoomed", fontsize=11, fontweight="bold")
-    ax2.axvline(0, color="black", linewidth=0.8, alpha=0.4)
-    ax2.grid(axis="x", alpha=0.25, linestyle="--")
-    ax2.set_axisbelow(True)
+    ax2.axvline(0, color="black", lw=0.8)
+    ax2.set_xlabel(r"$\Delta$MSE ($\times 10^{-4}$, linear scale)")
+    ax2.set_title("(b) Meteorological predictors")
+    ax2.grid(axis="x", alpha=0.25, ls="--")
 
-    from matplotlib.patches import Patch
-    legend_elements = [
-        Patch(facecolor="#1f4e79", edgecolor="black",
-              label=r"Statistically significant ($|\mu| > 1 \sigma$)"),
-        Patch(facecolor="#a6a6a6", edgecolor="black",
-              label="Not distinguishable from zero"),
-    ]
-    fig.legend(
-        handles=legend_elements, loc="lower center", ncol=2, fontsize=10,
-        bbox_to_anchor=(0.5, -0.04), frameon=False,
-    )
-
-    fig.suptitle(
-        "Permutation feature importance — test split (mean ± 1 std over 10 repeats)",
-        fontsize=12.5, fontweight="bold",
-    )
-
-    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
-    plt.close(fig)
-    logger.info(f"Saved feature-importance figure -> {out_path}")
+    fig.legend(handles=[
+        Patch(facecolor=DARK, edgecolor="black", label="ΔMSE > 0 for every member"),
+        Patch(facecolor=LIGHT, edgecolor="black", label="ΔMSE ≤ 0 for at least one member")]
+        + handles_extra,
+        loc="lower center", ncol=3, bbox_to_anchor=(0.5, 0.0), frameon=False)
+    fig.suptitle(f"Permutation feature importance, test period, lead time {h} d\n"
+                 f"mean over {nm} ensemble member{'s' if nm != 1 else ''} "
+                 f"(whiskers: min–max across members)", fontsize=9.5)
+    fig.tight_layout(rect=(0, 0.07, 1, 0.97))
+    fs.save(fig, out_base)
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-7s | %(message)s",
-    )
-    args = parse_args()
-
-    csv_path = Path(args.csv)
-    if not csv_path.exists():
-        raise FileNotFoundError(f"CSV not found: {csv_path}")
-
-    out_path = Path(args.out) if args.out else csv_path.parent / "feature_importance.png"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    df = load_and_prepare(csv_path)
-    logger.info(f"Loaded {len(df)} features from {csv_path}")
-    logger.info(
-        f"Significant features (positive, > 1σ): "
-        f"{df[df.positive_significant]['feature'].tolist()}"
-    )
-
-    plot_two_panel(df, out_path, dpi=args.dpi)
-    logger.info(f"DONE — output at: {out_path}")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--csv", required=True)
+    ap.add_argument("--h", type=int, default=1)
+    ap.add_argument("--out", default=None)
+    a = ap.parse_args()
+    agg = pd.read_csv(a.csv)
+    out = Path(a.out) if a.out else Path(a.csv).parent.parent / "figures" / "fig05_feature_importance"
+    plot_two_panel(agg[agg.h == a.h], out, h=a.h)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,47 @@
+{
+  "product": "CHIRPS v3.0 daily rnl (chirps-v3.0.rnl.YYYY.MM.DD.tif)",
+  "source_dir": "local copy of the CHIRPS v3 daily files (not distributed; about 252 GB)",
+  "doi_dataset": "10.15780/G2JQ0P",
+  "doi_paper": "10.1038/s41597-026-07096-4",
+  "box": {
+    "west": -113.25,
+    "south": 54.75,
+    "east": -111.25,
+    "north": 56.75
+  },
+  "window_pixels": {
+    "col_off": 1335,
+    "row_off": 65,
+    "width": 40,
+    "height": 40
+  },
+  "pixel_centre_extent": {
+    "west": -113.22499900497496,
+    "east": -111.2749989759177,
+    "north": 56.7249999511987,
+    "south": 54.77499992214143
+  },
+  "aggregation": "unweighted mean of the pixels in the box (as the ERA5 grid points)",
+  "period": [
+    "1990-11-01",
+    "2026-05-31"
+  ],
+  "months": [
+    11,
+    12,
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "days_requested": 7641,
+  "days_written": 7641,
+  "missing_files": [],
+  "invalid_days": [],
+  "output": "data\\processed\\chirps_v3_box_daily.csv",
+  "output_sha256": "f586a0e7efd3192d97b3fe3d0b4b2c51601428323b0c8836437f5c005e3f1f2b",
+  "rasterio": "1.4.4",
+  "python": "3.13.9",
+  "created_utc": "2026-11-08T02:52:29+00:00"
+}

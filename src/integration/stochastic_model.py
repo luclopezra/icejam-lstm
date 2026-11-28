@@ -1,9 +1,28 @@
 """
-Stochastic + Machine Learning ice-jam water level prediction.
+Stochastic + machine-learning ice-jam water level.
 
-Author: Luis Camilo López-Rativa  (refactor of A. Kowshal's prototype)
+Monte-Carlo sampling of the inputs of the emulator of Kowshal et al. (2025).
+
+What the emulator predicts
+--------------------------
+The emulator was trained on RIVICE ice-jam scenarios. Every Monte-Carlo
+realisation imposes a jam with its toe at section x, so the output is the
+water-level distribution CONDITIONAL ON A JAM FORMING. 
+
+References
+----------
+Kowshal, A., Das, A., Lindenschmidt, K.-E. (2025). Ice-jam flood
+    predictions using an interpretable machine learning approach.
+    Environmental Modelling & Software 192, 106534.
+    doi:10.1016/j.envsoft.2025.106534
+Lindenschmidt, K.-E. (2023). Extension and refinement of a stochastic
+    modelling approach to assess ice-jam flood hazard. Hydrology Research
+    54(2), 149-164. doi:10.2166/nh.2023.042
+Hastie, T., Tibshirani, R., Friedman, J. (2009). The Elements of
+    Statistical Learning, 2nd ed. Springer.
+Saltelli, A. et al. (2008). Global Sensitivity Analysis: The Primer. Wiley.
+    doi:10.1002/9780470725184
 """
-
 from __future__ import annotations
 
 import logging
@@ -11,11 +30,13 @@ import pickle
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-from scipy import stats
+
+from src.integration.gev import GEVParams
+from src.utils.prob_metrics import crps_sample, pit, prob_exceed
 
 logger = logging.getLogger(__name__)
 
@@ -23,45 +44,53 @@ EXPECTED_FEATURE_ORDER: List[str] = [
     "PS", "ST", "Vice", "x", "PC", "FT", "h", "Vd", "Ve", "n8",
     "K1", "K2", "Q", "W",
 ]
+ICE_PARAMS = ["PS", "ST", "PC", "FT", "h", "Vd", "Ve", "n8", "K1", "K2"]
+
+
+@dataclass
+class Observation:
+    """Observed water level for one day at one location (CGVD2013, m)."""
+    daily_max: float
+    daily_mean: float
+    daily_min: float
+    location: str
+    location_x: float
+    datum: str
+    source: str
+    mode: str = "direct"        # 'direct' or 'lower_bound'
 
 
 @dataclass
 class ScenarioInputs:
-    """All inputs needed to run a single daily ice-jam scenario."""
-
-    date: str                  # YYYY-MM-DD label
-    min_flow: float            # Lower bound for sampled discharge [m3/s]
-    max_flow: float            # Upper bound for sampled discharge [m3/s]
-    toe_lower: float           # Lower bound for ice-jam toe chainage [m]
-    toe_upper: float           # Upper bound for ice-jam toe chainage [m]
-    obs_min: float             # Observed minimum water level [m]
-    obs_max: float             # Observed maximum water level [m]
-    actual_value: float        # Reference / critical water level [m]
+    case: str                  # e.g. 'event_2026'
+    label: str                 # e.g. 'base', 'toe 550-634', 'observed Q'
+    date: str                  # day of the water level (YYYY-MM-DD)
+    issue_date: str            # forecast issue date
+    min_flow: float
+    max_flow: float
+    toe_lower: float
+    toe_upper: float
+    q_mode: str = "gev_truncated"   # 'gev_truncated' | 'uniform' | 'fixed'
+    fixed_q: Optional[float] = None
+    n_pooled: int = 0
+    window_targets: str = ""
+    obs: Optional[Observation] = None
 
 
 @dataclass
 class ScenarioResults:
-    """Output of one scenario run."""
-
     inputs: ScenarioInputs
-    predictions: pd.DataFrame  # Water level predictions + sampled inputs
-    riparvar: pd.DataFrame     # Sampled parameters fed to the ML model
+    predictions: pd.DataFrame
+    riparvar: pd.DataFrame
     q_samples: np.ndarray
     vice_samples: np.ndarray
     w_samples: np.ndarray
     exceedance_random: np.ndarray
     summary: Dict[str, float] = field(default_factory=dict)
+    sensitivity: Dict[str, float] = field(default_factory=dict)
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def load_pickle_model(path: str | Path) -> Any:
-    """
-    Load the trained sklearn regressor from a pickle file.
-
-    """
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Model file not found: {path}")
@@ -69,242 +98,179 @@ def load_pickle_model(path: str | Path) -> Any:
         warnings.simplefilter("ignore")
         with open(path, "rb") as f:
             model = pickle.load(f)
-    logger.info(f"Loaded pickled model from {path}: {type(model).__name__}")
+    names = list(getattr(model, "feature_names_in_", []))
+    if names and names != EXPECTED_FEATURE_ORDER:
+        raise RuntimeError(f"Emulator feature order {names} != expected.")
+    logger.info(f"Loaded emulator {type(model).__name__} from {path}")
     return model
 
 
-def _sample_q_within_range(
-    min_flow: float,
-    max_flow: float,
-    n_samples: int,
-    gev_shape: float,
-    gev_loc: float,
-    gev_scale: float,
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """
-    Draw ``n_samples`` values from the GEV distribution and accept only those
-    that fall inside ``[min_flow, max_flow]``. 
-    """
-    if min_flow >= max_flow:
-        raise ValueError(
-            f"min_flow ({min_flow}) must be < max_flow ({max_flow})"
-        )
-
-    accepted: List[float] = []
-    max_iter = 200  
-    iteration = 0
-    while len(accepted) < n_samples and iteration < max_iter:
-        
-        batch = stats.genextreme.rvs(
-            c=-gev_shape,
-            loc=gev_loc,
-            scale=gev_scale,
-            size=n_samples,
-            random_state=rng,
-        )
-        valid = batch[(batch >= min_flow) & (batch <= max_flow)]
-        accepted.extend(valid.tolist())
-        iteration += 1
-    if len(accepted) < n_samples:
-        raise RuntimeError(
-            f"Could not obtain {n_samples} GEV samples inside "
-            f"[{min_flow}, {max_flow}] after {max_iter} iterations. "
-            "Consider widening the bounds or checking the GEV parameters."
-        )
-    return np.asarray(accepted[:n_samples])
+def _sample_q(inp: ScenarioInputs, gev: GEVParams, domain: tuple, n: int,
+              rng: np.random.Generator) -> tuple[np.ndarray, dict]:
+    lo_d, hi_d = domain
+    info = {"q_interval_lo": inp.min_flow, "q_interval_hi": inp.max_flow,
+            "domain_lo": lo_d, "domain_hi": hi_d}
+    if inp.q_mode == "fixed":
+        q = np.full(n, float(inp.fixed_q))
+        info["q_outside_domain"] = float(not (lo_d <= inp.fixed_q <= hi_d))
+        return q, info
+    lo, hi = max(inp.min_flow, lo_d), min(inp.max_flow, hi_d)
+    width = inp.max_flow - inp.min_flow
+    info["share_interval_outside_domain"] = float(
+        1 - max(0.0, hi - lo) / width) if width > 0 else 0.0
+    if hi <= lo:
+        raise ValueError(f"{inp.date}: forecast interval [{inp.min_flow:.1f}, "
+                         f"{inp.max_flow:.1f}] lies outside the emulator domain "
+                         f"[{lo_d:.1f}, {hi_d:.1f}]")
+    info["q_lo_used"], info["q_hi_used"] = lo, hi
+    if inp.q_mode == "uniform":
+        return rng.uniform(lo, hi, size=n), info
+    acc: List[float] = []
+    for _ in range(400):
+        b = gev.rvs(n, rng)
+        acc.extend(b[(b >= lo) & (b <= hi)].tolist())
+        if len(acc) >= n:
+            break
+    if len(acc) < n:
+        raise RuntimeError(f"{inp.date}: GEV rejection sampling failed in "
+                           f"[{lo:.1f}, {hi:.1f}]")
+    return np.asarray(acc[:n]), info
 
 
-def _sample_vice_from_q(
-    q: np.ndarray,
-    coef: Dict[str, float],
-    rng: np.random.Generator,
-) -> np.ndarray:
-    """
-    Sample ice-volume Vice as a function of Q, bracketed by upper/lower
-    empirical envelopes (Kowshal et al., 2025).
-
-    """
+def _vice_envelope(q, coef):
+    """Lower and upper Vice envelopes as functions of Q (Lindenschmidt, 2023)."""
     upper = np.exp(coef["upper_slope"] * q) * coef["upper_intercept"]
     lower = np.exp(coef["lower_slope"] * q) * coef["lower_intercept"]
-    factor = 10 ** coef["resolution_exp"]
-    low_int = (lower * factor).astype(int)
-    high_int = (upper * factor).astype(int)
-    rand_int = rng.integers(low=low_int, high=high_int + 1)
-    return rand_int / factor
+    return lower, upper
 
 
-def _compute_w_from_q(q: np.ndarray, coef: Dict[str, float]) -> np.ndarray:
-    """
-    Stage-discharge relation W = a*Q^2 + b*Q + c.
-    """
-    return (
-        coef["w_a"] * q * q
-        + coef["w_b"] * q
-        + coef["w_c"]
-    )
+def _sample_vice(q, coef, rng):
+    """Vice ~ U(lower(Q), upper(Q)), exponential envelopes (Lindenschmidt, 2023)."""
+    lower, upper = _vice_envelope(q, coef)
+    f = 10 ** coef["resolution_exp"]
+    return rng.integers(low=(lower * f).astype(int),
+                        high=(upper * f).astype(int) + 1) / f
 
 
-def _sample_ice_parameters(
-    ice_ranges: Dict[str, Dict[str, float]],
-    n_samples: int,
-    rng: np.random.Generator,
-) -> Dict[str, np.ndarray]:
-    """Sample ice-jam structural parameters from their uniform ranges."""
+def _w_from_q(q, c):
+    """Downstream boundary water level W = f(Q) (Lindenschmidt, 2023)."""
+    return c["w_a"] * q * q + c["w_b"] * q + c["w_c"]
+
+
+def first_order_shares(X: pd.DataFrame, y: np.ndarray, n_bins: int = 20) -> Dict[str, float]:
+
+    y = np.asarray(y, float)
+    n = len(y)
+    ss_tot = float(np.sum((y - y.mean()) ** 2))
     out = {}
-    for name, bounds in ice_ranges.items():
-        out[name] = rng.uniform(bounds["min"], bounds["max"], size=n_samples)
+    for c in X.columns:
+        x = X[c].to_numpy()
+        if np.ptp(x) == 0 or ss_tot == 0:
+            out[c] = 0.0
+            continue
+        edges = np.unique(np.quantile(x, np.linspace(0, 1, n_bins + 1)))
+        b = np.clip(np.searchsorted(edges, x, side="right") - 1, 0, len(edges) - 2)
+        k = len(np.unique(b))
+        means = pd.Series(y).groupby(b).transform("mean").to_numpy()
+        ss_within = float(np.sum((y - means) ** 2))
+        out[c] = float(1.0 - (ss_within / (n - k)) / (ss_tot / (n - 1)))
     return out
 
 
-# ---------------------------------------------------------------------------
-# Main entry point
-# ---------------------------------------------------------------------------
-
-def run_scenario(
-    inputs: ScenarioInputs,
-    model: Any,
-    config: Dict[str, Any],
-    seed: int = 42,
-    n_samples: int = 1000,
-) -> ScenarioResults:
-    """
-    Run one Monte-Carlo ice-jam scenario for a given forecast day.
-    """
+def run_scenario(inp: ScenarioInputs, model: Any, cfg: Dict[str, Any],
+                 gev: GEVParams, domain: Dict[str, tuple], seed: int,
+                 n_samples: int = 1000) -> ScenarioResults:
     rng = np.random.default_rng(seed)
+    q, qinfo = _sample_q(inp, gev, domain["Q"], n_samples, rng)
+    vice = _sample_vice(q, cfg["vice"], rng)
+    w = _w_from_q(q, cfg["stage_discharge"])
+    pars = {p: rng.uniform(cfg["ice_param_ranges"][p]["min"],
+                           cfg["ice_param_ranges"][p]["max"], size=n_samples)
+            for p in ICE_PARAMS}
+    x = rng.uniform(inp.toe_lower, inp.toe_upper, size=n_samples)
+    rip = pd.DataFrame({"PS": pars["PS"], "ST": pars["ST"], "Vice": vice, "x": x,
+                        "PC": pars["PC"], "FT": pars["FT"], "h": pars["h"],
+                        "Vd": pars["Vd"], "Ve": pars["Ve"], "n8": pars["n8"],
+                        "K1": pars["K1"], "K2": pars["K2"], "Q": q, "W": w})
+    assert list(rip.columns) == EXPECTED_FEATURE_ORDER
+    y = model.predict(rip)
+    pred = pd.concat([pd.DataFrame({"Prediction": y,
+                                    "simulation_number": np.arange(1, n_samples + 1)}),
+                      rip], axis=1)
 
-    # 1. Discharge samples
-    q = _sample_q_within_range(
-        inputs.min_flow,
-        inputs.max_flow,
-        n_samples=n_samples,
-        gev_shape=config["gev"]["shape"],
-        gev_loc=config["gev"]["loc"],
-        gev_scale=config["gev"]["scale"],
-        rng=rng,
-    )
-
-    # 2. Ice volume Vice = f(Q)
-    vice = _sample_vice_from_q(q, config["vice"], rng=rng)
-
-    # 3. Stage W = f(Q) (deterministic curve)
-    w = _compute_w_from_q(q, config["stage_discharge"])
-
-    # 4. Ice structural parameters
-    ice_params = _sample_ice_parameters(
-        config["ice_param_ranges"], n_samples=n_samples, rng=rng
-    )
-
-    # 5. Ice-jam toe location
-    x = rng.uniform(inputs.toe_lower, inputs.toe_upper, size=n_samples)
-
-    # 6. Assemble riPARVAR with the EXACT column order the model expects.
-    riparvar = pd.DataFrame(
-        {
-            "PS": ice_params["PS"],
-            "ST": ice_params["ST"],
-            "Vice": vice,
-            "x": x,
-            "PC": ice_params["PC"],
-            "FT": ice_params["FT"],
-            "h": ice_params["h"],
-            "Vd": ice_params["Vd"],
-            "Ve": ice_params["Ve"],
-            "n8": ice_params["n8"],
-            "K1": ice_params["K1"],
-            "K2": ice_params["K2"],
-            "Q": q,
-            "W": w,
-        }
-    )
-    # Ensure column order matches the model's training feature order
-    if list(riparvar.columns) != EXPECTED_FEATURE_ORDER:
-        raise RuntimeError(
-            "Internal column order does not match EXPECTED_FEATURE_ORDER."
-        )
-
-    # 7. Predict water level elevation.
-    y_pred = model.predict(riparvar)
-    predictions = pd.DataFrame({"Prediction": y_pred})
-    predictions["simulation_number"] = np.arange(1, n_samples + 1)
-    predictions = pd.concat([predictions, riparvar], axis=1)
-
-    # 8. Exceedance probability for plotting
-    f = 1 + (
-        config["gev"]["shape"] * (q - config["gev"]["loc"]) / config["gev"]["scale"]
-    )
-    exceedance_random = 1 - np.exp(-np.power(f, -1 / config["gev"]["shape"]))
-
-    # 9. Summary statistics for the predicted water level distribution
-    pred_arr = predictions["Prediction"].values
-    summary = {
-        "mean": float(np.mean(pred_arr)),
-        "median": float(np.median(pred_arr)),
-        "std": float(np.std(pred_arr, ddof=1)),
-        "q05": float(np.quantile(pred_arr, 0.05)),
-        "q10": float(np.quantile(pred_arr, 0.10)),
-        "q90": float(np.quantile(pred_arr, 0.90)),
-        "q95": float(np.quantile(pred_arr, 0.95)),
-        "min": float(np.min(pred_arr)),
-        "max": float(np.max(pred_arr)),
-        # Probability of exceeding the observed maximum:
-        "p_exceed_obs_max": float(np.mean(pred_arr > inputs.obs_max)),
-        "p_exceed_actual": float(np.mean(pred_arr > inputs.actual_value)),
-    }
-
-    return ScenarioResults(
-        inputs=inputs,
-        predictions=predictions,
-        riparvar=riparvar,
-        q_samples=q,
-        vice_samples=vice,
-        w_samples=w,
-        exceedance_random=exceedance_random,
-        summary=summary,
-    )
+    s = {"mean": float(np.mean(y)), "median": float(np.median(y)),
+         "std": float(np.std(y, ddof=1)), "q05": float(np.quantile(y, 0.05)),
+         "q10": float(np.quantile(y, 0.10)), "q90": float(np.quantile(y, 0.90)),
+         "q95": float(np.quantile(y, 0.95)), "min": float(np.min(y)),
+         "max": float(np.max(y)),
+         "share_vice_below_domain": float(np.mean(vice < domain["Vice"][0])),
+         "share_x_outside_domain": float(np.mean((x < domain["x"][0]) | (x > domain["x"][1]))),
+         **qinfo}
+    o = inp.obs
+    if o is not None:
+        s.update({"obs_location": o.location, "obs_x": o.location_x,
+                  "obs_mode": o.mode, "obs_daily_max": o.daily_max,
+                  "obs_daily_mean": o.daily_mean, "obs_daily_min": o.daily_min,
+                  "obs_datum": o.datum})
+        if o.mode == "direct":
+            s.update({"PIT_daily_max": pit(y, o.daily_max),
+                      "PIT_daily_mean": pit(y, o.daily_mean),
+                      "CRPS_daily_max_m": crps_sample(y, o.daily_max),
+                      "CRPS_daily_mean_m": crps_sample(y, o.daily_mean),
+                      "median_minus_obs_max_m": float(np.median(y) - o.daily_max)})
+        else:
+            s.update({"P_pred_ge_obs_max": prob_exceed(y, o.daily_max),
+                      "P_pred_ge_obs_mean": prob_exceed(y, o.daily_mean)})
+    # Independent inputs only: W = f(Q) is dropped and Vice is replaced by its
+    # relative position in the envelope [lower(Q), upper(Q)], which is
+    # independent of Q by construction. The share of Q therefore includes its
+    # effect through W and through the envelope.
+    lo_v, up_v = _vice_envelope(q, cfg["vice"])
+    span = np.where(up_v > lo_v, up_v - lo_v, np.nan)
+    sens_inputs = rip.drop(columns=["W", "Vice"]).assign(
+        Vice_position=np.clip((vice - lo_v) / span, 0, 1))
+    if inp.q_mode == "fixed":
+        sens_inputs = sens_inputs.drop(columns=["Q"])
+    sens = first_order_shares(sens_inputs, y)
+    sens["sum_first_order"] = float(sum(sens.values()))
+    return ScenarioResults(inputs=inp, predictions=pred, riparvar=rip,
+                           q_samples=q, vice_samples=vice, w_samples=w,
+                           exceedance_random=gev.exceedance(q), summary=s,
+                           sensitivity=sens)
 
 
-def run_scenarios(
-    scenarios: List[ScenarioInputs],
-    model: Any,
-    config: Dict[str, Any],
-    base_seed: int = 42,
-    n_samples: int = 1000,
-) -> List[ScenarioResults]:
-    """
-    Run a list of scenarios sequentially.
-    """
-    rng = np.random.default_rng(base_seed)
-    seeds = rng.integers(low=0, high=2**31 - 1, size=len(scenarios)).tolist()
-
-    results = []
+def run_scenarios(scenarios: List[ScenarioInputs], model, cfg, gev, domain,
+                  base_seed: int = 42, n_samples: int = 1000) -> List[ScenarioResults]:
+    """Seeds derived from ``base_seed`` in list order (bit-exact reruns)."""
+    seeds = np.random.default_rng(base_seed).integers(0, 2**31 - 1, size=len(scenarios))
+    out, skipped = [], []
     for sc, sd in zip(scenarios, seeds):
-        logger.info(
-            f"Running scenario {sc.date}: "
-            f"Q range [{sc.min_flow:.1f}, {sc.max_flow:.1f}] m3/s, "
-            f"toe [{sc.toe_lower}, {sc.toe_upper}] m"
-        )
-        results.append(
-            run_scenario(sc, model=model, config=config, seed=int(sd),
-                         n_samples=n_samples)
-        )
-    return results
+        logger.info(f"[{sc.case} | {sc.label}] {sc.date} (issue {sc.issue_date}): "
+                    f"Q [{sc.min_flow:.1f}, {sc.max_flow:.1f}], x [{sc.toe_lower:g}, "
+                    f"{sc.toe_upper:g}], q_mode={sc.q_mode}")
+        try:
+            out.append(run_scenario(sc, model, cfg, gev, domain, int(sd), n_samples))
+        except ValueError as e:   # interval entirely outside the emulator domain
+            logger.warning(f"Not evaluated: {e}")
+            skipped.append({"case": sc.case, "label": sc.label, "date": sc.date,
+                            "issue_date": sc.issue_date, "min_flow": sc.min_flow,
+                            "max_flow": sc.max_flow, "reason": str(e)})
+    run_scenarios.skipped = skipped
+    return out
 
 
 def summary_dataframe(results: List[ScenarioResults]) -> pd.DataFrame:
-    """Build a summary table across all scenarios."""
     rows = []
     for r in results:
-        row = {
-            "date": r.inputs.date,
-            "min_flow_in": r.inputs.min_flow,
-            "max_flow_in": r.inputs.max_flow,
-            "toe_lower": r.inputs.toe_lower,
-            "toe_upper": r.inputs.toe_upper,
-            "obs_min": r.inputs.obs_min,
-            "obs_max": r.inputs.obs_max,
-            "actual_value": r.inputs.actual_value,
-            **{f"wl_{k}": v for k, v in r.summary.items()},
-        }
-        rows.append(row)
+        i = r.inputs
+        rows.append({"case": i.case, "label": i.label, "date": i.date,
+                     "issue_date": i.issue_date,
+                     "lead_days": (pd.Timestamp(i.date) - pd.Timestamp(i.issue_date)).days,
+                     "q_mode": i.q_mode, "n_pooled": i.n_pooled,
+                     "window_targets": i.window_targets,
+                     "toe_lower": i.toe_lower, "toe_upper": i.toe_upper,
+                     **{f"wl_{k}" if k in ("mean", "median", "std", "q05", "q10",
+                                            "q90", "q95", "min", "max") else k: v
+                        for k, v in r.summary.items()},
+                     **{f"S_{k}": v for k, v in r.sensitivity.items()}})
     return pd.DataFrame(rows)

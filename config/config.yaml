@@ -1,19 +1,16 @@
 # =============================================================================
-# Configuration for ice-jam LSTM forecasting 
+# Configuration of the LSTM ensemble (HYDROL84148)
 # =============================================================================
 
 paths:
-  input_csv: "data/raw/DATA26.csv"
+  input_csv: "data/processed/DATA26_v3.csv"
   output_dir: "outputs"
 
 data:
-  # The variable the LSTM is trained to predict.
-  target_col: "Qobs_fortmcmurray"
-
-  # Predictor variables.
+  target_col: "Qobs_fortmcmurray"        
   feature_cols:
-    - "Qobs_athabasca"
-    - "Qobs_clearwater"
+    - "Qobs_athabasca"                   
+    - "Qobs_clearwater"                
     - "tsn"
     - "d2m"
     - "t2m"
@@ -21,24 +18,25 @@ data:
     - "sp"
     - "u10"
     - "v10"
-    - "cddm"
-
-  # Last day of training. Validation = next-day-after to valid_end.
-  # Testing = everything after valid_end.
+ 
   train_end: "2008-12-31"
   valid_end: "2018-12-31"
-
-  # forecast_horizon = 1 -> use inputs through day t to predict Q at day t+1.
-  forecast_horizon: 1
+  
+  test_end: "2026-04-19"
+ 
+  n_horizons: 15
 
 model:
-  window_size: 365      
-  lstm_units: [20, 20]   
-  dropout_rates: [0.1, 0.0]   
-  dense_units: []             
+  window_size: 365            
+  lstm_units: [20, 20]
+  dropout_rates: [0.1, 0.0]
+  dense_units: []
   learning_rate: 0.001
-  output_activation: "relu"   
+  
+  output_activation: "relu"
   loss: "mse"
+
+  strategy: "direct"
 
 training:
   epochs: 100
@@ -48,11 +46,15 @@ training:
   lr_factor: 0.7
 
 ensemble:
-  # Number of LSTMs trained with different seeds. 
   n_members: 10
-  base_seed: 42
+  base_seed: 42              
+  min_valid_nse: 0.0
+  filter_horizon: all       
 
 evaluation:
-  breakup_zoom_years: [2020, 2023, 2024, 2025]
+  report_horizons: [1, 2, 4, 7, 15]   
+  q95_threshold: "full_record"
+  breakup_zoom_years: [2020, 2023, 2024, 2025]   
   fi_repeats: 10
+  fi_horizons: [1, 7]                   
   run_feature_importance: true

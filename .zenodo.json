@@ -1,0 +1,28 @@
+{
+  "title": "luclopezra/icejam-lstm: v2.0.0 – Journal of Hydrology revision",
+  "upload_type": "software",
+  "version": "v2.0.0",
+  "creators": [
+    {
+      "name": "López-Rativa, Luis Camilo",
+      "affiliation": "Global Institute for Water Security, University of Saskatchewan; Universidad Nacional de Colombia"
+    }
+  ],
+  "description": "<p>Code for coupling daily discharge forecasts from an ensemble of Long Short-Term Memory (LSTM) networks with a stochastic machine learning model of ice-jam water levels, applied to the Athabasca River at Fort McMurray (Alberta, Canada). Version v2.0.0 is the code of the revised manuscript submitted to Journal of Hydrology; v1.0.0 is the code of the original submission.</p><p>The code is released under the MIT licence. The emulator (data/raw/trained_model.pkl) and the RIVICE cross-sections (data/raw/toe.xlsx) are not covered by the MIT licence: they belong to the authors of Kowshal et al. (2025), Environmental Modelling &amp; Software 192, 106534, https://doi.org/10.1016/j.envsoft.2025.106534, and are redistributed with their permission.",
+  "license": "MIT",
+  "keywords": [
+    "ice jam",
+    "river ice",
+    "ensemble LSTM",
+    "streamflow forecasting",
+    "Athabasca River",
+    "machine learning"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "10.1016/j.envsoft.2025.106534",
+      "relation": "references",
+      "scheme": "doi"
+    }
+  ]
+}

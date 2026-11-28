@@ -1,45 +1,23 @@
-# =============================================================================
-# Per-date boundary conditions for the 2026 spring-breakup forecast
-# -----------------------------------------------------------------------------
-# Each entry corresponds to ONE forecast day. The LSTM forecast supplies the
-# discharge range (via the moving window); this file supplies the remaining
-# boundary conditions that cannot be inferred from the LSTM:
-#
-#   toe_lower, toe_upper : ice-jam toe chainage bounds [m]
-#   obs_min, obs_max     : observed water-level range that day [m]
-#   actual_value         : critical / reference water level [m]
-#
-# =============================================================================
-
-scenarios:
-  # Day of observed ice run / peak 
-  # ===== Calibration case 2025 (no ice jam, only ice run) =====
-  - date: "2025-04-12"
-    toe_lower: 550
-    toe_upper: 650
-    obs_min: 241.503
-    obs_max: 242.834
-    actual_value: 242.550
-
-  - date: "2025-04-13"
-    toe_lower: 550
-    toe_upper: 650
-    obs_min: 241.703
-    obs_max: 242.764
-    actual_value: 242.859
-
-  # ===== Validation case 2026 =====
-  - date: "2026-04-26"
-    toe_lower: 550
-    toe_upper: 650
-    obs_min: 243.303
-    obs_max: 244.234
-    actual_value: 243.659
-
-  - date: "2026-04-27"
-    toe_lower: 550
-    toe_upper: 650
-    obs_min: 243.203
-    obs_max: 244.435
-    actual_value: 243.559
-
+cases:
+  reference_2025:
+    #breakup without ice jam; ice run on the night of 12-13 April 2025.
+    description: "2025 breakup, ice run without jam (reference case)"
+    days: ["2025-04-12", "2025-04-13"]
+    figure_days: {params: "2025-04-13", result: "2025-04-13"}
+  event_2026:
+    #jam formed on 27 April 2026 (author observation). Alberta Ice Jam
+    # Watch on 27 April; RMWB: ~25 km jam, ~7 m rise, 28 April 2026.
+    description: "2026 breakup, ice jam formed on 27 April (evaluation case)"
+    days: ["2026-04-26", "2026-04-27", "2026-04-28"]
+    extra_issues: ["2026-04-20"]          # pseudo-operational issue (Q50.4)
+    lead_series_day: "2026-04-27"         # issues d-13 ... d-2
+    diagnostic_toe: {"diagnostic, toe near observed (625-645)": [625, 645]}
+    figure_days: {params: "2026-04-27", result: "2026-04-27"}
+  consistency_2020:
+    # river km 281 (Nafziger et al., 2021); downtown dike breached 27 April.
+    # The emulator data include the 2020 event (Lindenschmidt, 2023):
+    # consistency check, not independent validation.
+    description: "2020 ice jam (consistency check; in the emulator's data)"
+    days: ["2020-04-26", "2020-04-27"]
+    diagnostic_toe: {"diagnostic, toe near observed (780-800)": [780, 800]}
+    figure_days: {result: "2020-04-27"}

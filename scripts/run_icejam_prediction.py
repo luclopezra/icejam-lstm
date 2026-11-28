@@ -1,183 +1,244 @@
 """
-End-to-end ice-jam flood prediction script.
+Ice-jam water-level prediction driven by the LSTM ensemble.
 
-Usage
------
+    python -m scripts.run_icejam_prediction --run-dir outputs/<lstm run> \
+        [--icejam-config config/icejam_config.yaml] \
+        [--scenarios config/scenarios.yaml] [--output-dir <run>/icejam]
 
-    python -m scripts.run_icejam_prediction \\
-        --forecasts outputs/run_20260601_120000/forecasts.csv \\
-        --scenarios config/scenarios.yaml \\
-        --icejam-config config/icejam_config.yaml \\
-        --output-dir outputs/run_20260601_120000/icejam
-
-Author: Luis Camilo López-Rativa
 """
-
 from __future__ import annotations
 
 import argparse
+import json
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import yaml
-from scipy import stats
 
-from src.integration.plotting import (
-    plot_parameter_distributions,
-    plot_scenario_results,
-    plot_summary_across_dates,
-)
-from src.integration.scenario_builder import build_scenarios_from_forecasts
+from src.evaluation.run_io import load_run
+from src.integration import plotting as IP
+from src.integration.emulator_info import describe, feature_domain
+from src.integration.gev import GEVParams, fit_gev_lmoments
+from src.integration.scenario_builder import build_scenario, observation_for
 from src.integration.stochastic_model import (
     load_pickle_model,
     run_scenarios,
     summary_dataframe,
 )
-from src.utils.config import load_config
+
+log = logging.getLogger("icejam")
 
 
-def setup_logging(log_path: Path) -> None:
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
-        handlers=[
-            logging.FileHandler(log_path, mode="w"),
-            logging.StreamHandler(),
-        ],
-    )
+def slug(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", s).strip("_")
 
 
-def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(
-        description="Run ice-jam flood prediction from LSTM forecasts."
-    )
-    p.add_argument(
-        "--forecasts",
-        type=str,
-        required=True,
-        help="Path to the LSTM ensemble forecast CSV (run_forecast.py output).",
-    )
-    p.add_argument(
-        "--scenarios",
-        type=str,
-        default="config/scenarios.yaml",
-        help="Path to YAML file with per-date boundary conditions.",
-    )
-    p.add_argument(
-        "--icejam-config",
-        type=str,
-        default="config/icejam_config.yaml",
-        help="Path to YAML file with stochastic / ML model configuration.",
-    )
-    p.add_argument(
-        "--output-dir",
-        type=str,
-        required=True,
-        help="Where to write CSV results, plots and logs.",
-    )
-    return p.parse_args()
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--icejam-config", default="config/icejam_config.yaml")
+    ap.add_argument("--scenarios", default="config/scenarios.yaml")
+    ap.add_argument("--output-dir", default=None)
+    a = ap.parse_args()
+    run = load_run(a.run_dir)
+    out = Path(a.output_dir or run.run_dir / "icejam")
+    for sub in ("tables", "figures", "per_scenario"):
+        (out / sub).mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(message)s",
+                        handlers=[logging.FileHandler(out / "icejam_run.log", "w"),
+                                  logging.StreamHandler()])
+    cfg = yaml.safe_load(open(a.icejam_config))
+    cases = yaml.safe_load(open(a.scenarios))["cases"]
 
+    # ---- Emulator: gauge emulator (Option 1) if available, else the pickle
+    emu = cfg["emulator"]
+    gauge_file = Path(emu.get("gauge_emulator_file", ""))
+    if gauge_file.is_file():
+        model_path, loc = gauge_file, emu["gauge_location"]
+    else:
+        model_path, loc = Path(emu["model_file"]), emu["prediction_location"]
+    model = load_pickle_model(model_path)
+    info = describe(model, model_path)
+    info["file"] = str(model_path)
+    info["prediction_location"] = loc
+    sec_file = Path(emu.get("sections_file", ""))
+    if sec_file.is_file():
+        from src.integration.sections import distance_km, named_sections, read_sections
+        sec = read_sections(sec_file)
+        info["sections_file"] = str(sec_file)
+        info["named_sections"] = {k: {"section": v[0], "distance_km": v[1] / 1000}
+                                  for k, v in named_sections(sec).items()}
+        info["prediction_location_km"] = distance_km(sec, loc["x"])
+        info["toe_base_km"] = [distance_km(sec, x) for x in cfg["toe"]["base"]]
+        info["observation_location_km"] = distance_km(sec, cfg["observations"]["location_x"])
+    dom = feature_domain(model)
+    dom.to_csv(out / "tables" / "table_emulator_domain.csv", index=False)
+    json.dump(info, open(out / "tables" / "table_emulator.json", "w"), indent=2)
+    pd.DataFrame([{k: (v if not isinstance(v, (list, dict)) else json.dumps(v))
+                   for k, v in info.items()}]).T.to_csv(
+        out / "tables" / "table_emulator.csv", header=["value"])
+    domain = {r.feature: (r.threshold_min, r.threshold_max) for r in dom.itertuples()}
+    log.info(f"Emulator: {model_path} predicting at {loc['name']} (x = {loc['x']})")
 
-def _gev_curve(
-    shape: float,
-    loc: float,
-    scale: float,
-    n_points: int = 500,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Pre-compute the GEV curve for plotting (exceedance probability vs Q)."""
-    ep = np.logspace(-2, 0, n_points)  # exceedance probabilities from 0.01 to 1
-    # Q from inverse of: ep = 1 - exp(-(1 + shape*(Q-loc)/scale)^(-1/shape))
-    q = loc + (scale / shape) * (np.power(-np.log(1 - ep), -shape) - 1)
-    return ep, q
+    # ---- GEV ------------------------------------------------------------
+    flows = np.asarray(cfg["event_flows"], float)
+    if cfg["gev"]["method"] == "lmoments":
+        gev = fit_gev_lmoments(flows)
+    else:
+        g = cfg["gev"]["legacy_R0"]
+        gev = GEVParams(xi=g["xi"], loc=g["loc"], scale=g["scale"], method="legacy R0")
+    pd.DataFrame([{"method": gev.method, "xi_Coles": gev.xi, "loc": gev.loc,
+                   "scale": gev.scale, "n_flows": len(flows),
+                   **{f"legacy_R0_{k}": v for k, v in cfg["gev"]["legacy_R0"].items()}}]
+                 ).to_csv(out / "tables" / "table_gev_fit.csv", index=False)
+    log.info(f"GEV ({gev.method}): xi={gev.xi:.4f}, loc={gev.loc:.2f}, scale={gev.scale:.2f}")
 
+    # ---- Observations -------------------------------------------------
+    ocfg = cfg["observations"]
+    levels = None
+    if Path(ocfg["levels_file"]).is_file():
+        levels = pd.read_csv(ocfg["levels_file"], parse_dates=["date"]).set_index("date")
+    else:
+        log.warning(f"No observed levels ({ocfg['levels_file']}); scenarios run "
+                    "without verification.")
 
-def _gringorten_positions(values: np.ndarray) -> np.ndarray:
-    """Gringorten plotting positions for a series of ranked values."""
-    n = len(values)
-    ranks = np.arange(1, n + 1)
-    return (ranks - 0.44) / (n + 0.12)
+    def q_obs(day):
+        """Observed daily discharge at 07DA001 from the model table (via run)."""
+        d = np.datetime64(day, "D")
+        i = np.where(run.issue == d - np.timedelta64(1, "D"))[0]
+        return float(run.obs[i[0], 0]) if len(i) and np.isfinite(run.obs[i[0], 0]) else None
 
+    # ---- Build scenarios ----------------------------------------------
+    offsets = cfg["window"]["offsets_days"]
+    base_toe = cfg["toe"]["base"]
+    scen = []
+    for case, c in cases.items():
+        for day in c["days"]:
+            obs = observation_for(day, levels, ocfg, float(loc["x"]))
+            issues = [str(np.datetime64(day, "D") - np.timedelta64(2, "D"))] + \
+                c.get("extra_issues", [])
+            for iss in issues:
+                try:
+                    scen.append(build_scenario(run, case, "base", day, iss, base_toe,
+                                               offsets, obs=obs))
+                except (KeyError, ValueError) as e:
+                    log.warning(f"Skip {case} {day} issue {iss}: {e}")
+            iss = issues[0]
+            if np.datetime64(iss, "D") not in set(run.issue):
+                continue
+            sens = dict(cfg["toe"]["sensitivity"]) | dict(c.get("diagnostic_toe", {}))
+            for lab, rng in sens.items():
+                scen.append(build_scenario(run, case, lab, day, iss, rng, offsets, obs=obs))
+            for lab, offs in cfg["window"]["sensitivity_offsets"].items():
+                if list(offs) != list(offsets):
+                    scen.append(build_scenario(run, case, f"window {lab}", day, iss,
+                                               base_toe, offs, obs=obs))
+            scen.append(build_scenario(run, case, "Q uniform in interval", day, iss,
+                                       base_toe, offsets, q_mode="uniform", obs=obs))
+            qo = q_obs(day)
+            if qo is not None:
+                scen.append(build_scenario(run, case, "observed Q (diagnostic)", day,
+                                           iss, base_toe, offsets, q_mode="fixed",
+                                           fixed_q=qo, obs=obs))
+        if c.get("lead_series_day"):
+            d = np.datetime64(c["lead_series_day"], "D")
+            for k in range(13, 1, -1):
+                iss = str(d - np.timedelta64(k, "D"))
+                try:
+                    scen.append(build_scenario(run, case, f"lead series d-{k}",
+                                               str(d), iss, base_toe, offsets,
+                                               obs=observation_for(str(d), levels, ocfg,
+                                                                   float(loc["x"]))))
+                except (KeyError, ValueError) as e:
+                    log.warning(f"Skip lead series {iss}: {e}")
+    if not scen:
+        raise RuntimeError("No scenario could be built from this LSTM run.")
 
-def main() -> None:
-    args = parse_args()
-    output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "figures").mkdir(exist_ok=True)
-    (output_dir / "per_scenario").mkdir(exist_ok=True)
-
-    setup_logging(output_dir / "icejam_run.log")
-    logger = logging.getLogger("icejam")
-
-    icejam_cfg = load_config(args.icejam_config)
-    with open(args.scenarios, "r") as f:
-        scenarios_cfg = yaml.safe_load(f)
-
-    logger.info(f"Forecast file: {args.forecasts}")
-    logger.info(f"Number of scenarios in YAML: {len(scenarios_cfg['scenarios'])}")
-    logger.info(f"Output dir: {output_dir}")
-
-    # 1. Build scenarios from LSTM ensemble forecasts
-    scenarios = build_scenarios_from_forecasts(
-        forecasts_csv=args.forecasts,
-        boundary_conditions=scenarios_cfg["scenarios"],
-        window_size=icejam_cfg["window"]["size"],
-        use_full_ensemble=icejam_cfg["window"]["use_full_ensemble"],
-    )
-
-    # 2. Load the pre-trained DTR+AdaBoost regressor 
-    model = load_pickle_model(icejam_cfg["paths"]["trained_model"])
-
-    # 3. Run Monte-Carlo simulations for every scenario 
-    results = run_scenarios(
-        scenarios=scenarios,
-        model=model,
-        config=icejam_cfg,
-        base_seed=icejam_cfg["monte_carlo"]["base_seed"],
-        n_samples=icejam_cfg["monte_carlo"]["n_samples"],
-    )
-
-    # 4. Save tidy summary table 
-    summary = summary_dataframe(results)
-    summary_path = output_dir / "icejam_summary.csv"
-    summary.to_csv(summary_path, index=False)
-    logger.info(f"Saved summary table -> {summary_path}")
-    logger.info("\n" + summary.to_string(index=False))
-
-    # 5. Per-scenario raw predictions 
+    results = run_scenarios(scen, model, cfg, gev, domain,
+                            base_seed=cfg["monte_carlo"]["base_seed"],
+                            n_samples=cfg["monte_carlo"]["n_samples"])
+    pd.DataFrame(getattr(run_scenarios, "skipped", [])).to_csv(
+        out / "tables" / "table_not_evaluated.csv", index=False)
+    # Member forecasts behind every scenario (reviewer R4-21: mean vs median,
+    # discharge per member), one row per issue date and lead time.
+    from scripts.run_forecast import forecast_rows
+    forecast_rows(run, sorted({r.inputs.issue_date for r in results})).to_csv(
+        out / "tables" / "forecasts_by_issue.csv", index=False)
+    summ = summary_dataframe(results)
+    summ.insert(2, "prediction_location", loc["name"])
+    summ.to_csv(out / "tables" / "icejam_summary_all.csv", index=False)
     for r in results:
-        out_csv = output_dir / "per_scenario" / f"predictions_{r.inputs.date}.csv"
-        r.predictions.to_csv(out_csv, index=False)
+        r.predictions.to_csv(out / "per_scenario" /
+                             f"predictions_{r.inputs.case}_{r.inputs.date}_"
+                             f"{slug(r.inputs.label)}_issue{r.inputs.issue_date}.csv",
+                             index=False)
 
-    # 6. Plots 
-    observed_peaks = np.array(icejam_cfg["observed_peak_flow"], dtype=float)
-    observed_peaks_sorted = np.sort(observed_peaks)[::-1]
-    plotting_pos = _gringorten_positions(observed_peaks_sorted)
-    gev_curve = _gev_curve(
-        shape=icejam_cfg["gev"]["shape"],
-        loc=icejam_cfg["gev"]["loc"],
-        scale=icejam_cfg["gev"]["scale"],
-    )
+    base = summ[summ.label == "base"]
+    base.to_csv(out / "tables" / "table_wl_base.csv", index=False)
+    summ[~summ.label.isin(["base"]) & ~summ.label.str.startswith("lead series")].to_csv(
+        out / "tables" / "table_sensitivity.csv", index=False)
+    summ[summ.label.str.startswith("lead series") |
+         ((summ.label == "base") & (summ.case == "event_2026"))].to_csv(
+        out / "tables" / "table_lead_series.csv", index=False)
+    scols = [c for c in summ.columns if c.startswith("S_")]
+    base[["case", "date", "issue_date"] + scols].to_csv(
+        out / "tables" / "table_variance_shares.csv", index=False)
+    log.info("\n" + base[["case", "date", "issue_date", "wl_median", "wl_q10",
+                          "wl_q90"]].to_string(index=False))
 
-    for r in results:
-        plot_parameter_distributions(
-            r, out_path=output_dir / "figures" / f"params_{r.inputs.date}.png"
-        )
-        plot_scenario_results(
-            r,
-            observed_peaks=observed_peaks_sorted,
-            observed_plotting_pos=plotting_pos,
-            gev_curve=gev_curve,
-            out_path=output_dir / "figures" / f"result_{r.inputs.date}.png",
-        )
+    # ---- Figures --------------------------------------------------------
+    def find(case, date, label="base", issue=None):
+        for r in results:
+            i = r.inputs
+            if i.case == case and i.date == date and i.label == label and \
+                    (issue is None or i.issue_date == issue):
+                return r
+        return None
 
-    plot_summary_across_dates(
-        summary, out_path=output_dir / "figures" / "summary_across_dates.png"
-    )
-
-    logger.info("Done. All outputs under: %s", output_dir)
+    fdir = out / "figures"
+    plname = loc["name"]
+    first_issue = lambda d: str(np.datetime64(d, "D") - np.timedelta64(2, "D"))
+    ref, ev = cases.get("reference_2025", {}), cases.get("event_2026", {})
+    ra = find("reference_2025", ref.get("figure_days", {}).get("params", ""),
+              issue=first_issue(ref.get("figure_days", {}).get("params", "2000-01-03")))
+    rb = find("event_2026", ev.get("figure_days", {}).get("params", ""),
+              issue=first_issue(ev.get("figure_days", {}).get("params", "2000-01-03")))
+    if ra is not None and rb is not None:
+        IP.plot_parameter_distributions_two_days(
+            ra, rb, fdir / "fig06_parameters_two_days",
+            f"Reference case, {ra.inputs.date}", f"Ice-jam event, {rb.inputs.date}")
+    mapping = {"reference_2025": {"2025-04-13": "fig07", "2025-04-12": "figS7"},
+               "event_2026": {"2026-04-27": "fig08", "2026-04-26": "figS8",
+                              "2026-04-28": "figS8b"},
+               "consistency_2020": {"2020-04-27": "figS10", "2020-04-26": "figS10b"}}
+    params_map = {("reference_2025", "2025-04-12"): "figS5",
+                  ("event_2026", "2026-04-26"): "figS6"}
+    for case, days in mapping.items():
+        for day, tag in days.items():
+            r = find(case, day, issue=first_issue(day))
+            if r is None:
+                continue
+            IP.plot_scenario_results(
+                r, flows, gev, plname, fdir / f"{tag}_result_{day}",
+                title=f"{cases[case]['description']}\n{day} "
+                      f"(forecast issued {r.inputs.issue_date})")
+    for (case, day), tag in params_map.items():
+        r = find(case, day, issue=first_issue(day))
+        if r is not None:
+            IP.plot_parameter_distributions(r, fdir / f"{tag}_parameters_{day}")
+    fig9 = base[base.case.isin(["reference_2025", "event_2026"]) &
+                (base.issue_date == base.date.map(first_issue))]
+    if len(fig9):
+        datum = ocfg["datum"] if levels is not None else "emulator datum"
+        IP.plot_summary_across_dates(
+            fig9, fdir / "fig09_summary_across_dates",
+            f"Predicted peak level ({plname})" +
+            (f"\nvs observed level ({ocfg['name']})" if levels is not None else ""),
+            datum)
+    log.info(f"Done: {out}")
 
 
 if __name__ == "__main__":

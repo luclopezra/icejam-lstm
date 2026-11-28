@@ -17,11 +17,15 @@ dependencies:
 
   # Scientific stack (conda handles the binary deps cleanly)
   - numpy>=1.24,<2.0
-  - pandas>=2.0
+  - pandas>=2.0,<3.0
   - scipy>=1.10
-  - scikit-learn>=1.3
+  - scikit-learn=1.6.1          # version stored in trained_model.pkl
   - matplotlib>=3.7
   - pyyaml>=6.0
+  - openpyxl>=3.1
+  - xarray>=2023.1
+  - netcdf4>=1.6
+  - pytest>=7
 
   # Notebook support (optional, useful for exploratory analysis)
   - jupyter
@@ -34,3 +38,4 @@ dependencies:
   # Packages installed via pip (TensorFlow is more reliable via pip)
   - pip:
       - tensorflow>=2.10,<2.16
+      - cdsapi>=0.7

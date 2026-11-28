@@ -1,0 +1,4 @@
+partition,target_first,target_last,n_target_days_h1,issue_first,issue_last,n_samples_fit
+train,1959-01-01,2008-12-31,17719,1958-12-31,2008-12-16,17647.0
+valid,2009-01-01,2018-12-31,3652,2008-12-31,2018-12-16,3638.0
+test,2019-01-01,2026-04-19,2658,,,

@@ -1,12 +1,25 @@
 """
 LSTM model architecture for streamflow forecasting.
 
+References
+----------
+Hochreiter, S., Schmidhuber, J. (1997). Long short-term memory. Neural
+    Computation 9(8), 1735-1780. doi:10.1162/neco.1997.9.8.1735
+Kingma, D.P., Ba, J. (2015). Adam: A method for stochastic optimization.
+    ICLR 2015. arXiv:1412.6980
+Ben Taieb, S. et al. (2012). Expert Systems with Applications 39(8),
+    7067-7083. doi:10.1016/j.eswa.2012.01.039
+Lu, L., Shin, Y., Su, Y., Karniadakis, G.E. (2020). Dying ReLU and
+    initialization: theory and numerical examples. Communications in
+    Computational Physics 28(5), 1671-1706. doi:10.4208/cicp.OA-2020-0165
+
 Author: Luis Camilo López-Rativa
 """
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Sequence
 
 import tensorflow as tf
@@ -25,6 +38,7 @@ def build_lstm_model(
     output_activation: str = "relu",
     learning_rate: float = 1e-3,
     loss: str = "mse",
+    n_outputs: int = 1,
 ) -> keras.Model:
     """
     Build and compile a Keras LSTM model.
@@ -49,7 +63,10 @@ def build_lstm_model(
     learning_rate : float
         Adam learning rate.
     loss : str
-        Loss function name (default MSE).
+        Loss function name (default MSE). For ``n_outputs`` > 1 the loss is
+        the MSE averaged over the H lead times.
+    n_outputs : int
+        Number of lead times H predicted jointly (Dense(H) output).
 
     Returns
     -------
@@ -75,7 +92,8 @@ def build_lstm_model(
     for j, du in enumerate(dense_units):
         x = layers.Dense(du, activation="relu", name=f"dense_{j+1}")(x)
 
-    outputs = layers.Dense(1, activation=output_activation, name="output")(x)
+    outputs = layers.Dense(int(n_outputs), activation=output_activation,
+                           name="output")(x)
 
     model = keras.Model(inputs=inputs, outputs=outputs, name="lstm_streamflow")
     optimizer = keras.optimizers.Adam(learning_rate=learning_rate)
@@ -84,8 +102,27 @@ def build_lstm_model(
     logger.info(
         f"Built LSTM: window={window_size}, features={n_features}, "
         f"units={list(lstm_units)}, dropout={list(dropout_rates)}, "
-        f"lr={learning_rate}, loss={loss}"
+        f"lr={learning_rate}, loss={loss}, outputs={n_outputs}"
     )
+    return model
+
+
+def save_member_weights(model: keras.Model, path: str | Path) -> str:
+    """Save weights in HDF5 (layer-name based; portable across OS)."""
+    path = str(path)
+    if not path.endswith(".weights.h5"):
+        path = path + ".weights.h5"
+    model.save_weights(path)
+    return path
+
+
+def load_member_model(weights_path: str | Path, arch: dict) -> keras.Model:
+    """
+    Rebuild the architecture described by ``arch`` (keyword arguments of
+    :func:`build_lstm_model`) and load HDF5 weights.
+    """
+    model = build_lstm_model(**arch)
+    model.load_weights(str(weights_path))
     return model
 
 

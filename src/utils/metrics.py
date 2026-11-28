@@ -6,12 +6,18 @@ predictions.
 
 References
 ----------
-Gupta, H. V., Kling, H., Yilmaz, K. K., & Martinez, G. F. (2009).
+Nash, J.E., Sutcliffe, J.V. (1970). River flow forecasting through
+    conceptual models part I - A discussion of principles. Journal of
+    Hydrology 10(3), 282-290. doi:10.1016/0022-1694(70)90255-6
+Gupta, H.V., Kling, H., Yilmaz, K.K., Martinez, G.F. (2009).
     Decomposition of the mean squared error and NSE performance criteria.
-    Journal of Hydrology, 377(1-2), 80-91.
-Kling, H., Fuchs, M., & Paulin, M. (2012).
-    Runoff conditions in the upper Danube basin under an ensemble of climate
-    change scenarios. Journal of Hydrology, 424, 264-277.
+    Journal of Hydrology 377(1-2), 80-91. doi:10.1016/j.jhydrol.2009.08.003
+Kling, H., Fuchs, M., Paulin, M. (2012). Runoff conditions in the upper
+    Danube basin under an ensemble of climate change scenarios. Journal of
+    Hydrology 424-425, 264-277. doi:10.1016/j.jhydrol.2012.01.011
+Moriasi, D.N. et al. (2007). Model evaluation guidelines for systematic
+    quantification of accuracy in watershed simulations. Transactions of the
+    ASABE 50(3), 885-900. doi:10.13031/2013.23153
 
 Author: Luis Camilo López-Rativa
 """
@@ -24,7 +30,6 @@ import numpy as np
 
 
 def _drop_nans(obs: np.ndarray, sim: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Remove NaN values from both arrays in a paired fashion."""
     obs = np.asarray(obs, dtype=float)
     sim = np.asarray(sim, dtype=float)
     mask = ~(np.isnan(obs) | np.isnan(sim))
@@ -33,10 +38,10 @@ def _drop_nans(obs: np.ndarray, sim: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
 def kge(obs: np.ndarray, sim: np.ndarray) -> float:
     """
-    Kling-Gupta Efficiency (Gupta et al. 2009, Kling et al. 2012).
-
-    Decomposes model error into correlation (r), bias ratio (beta), and
-    variability ratio (alpha). Perfect score: 1.0.
+    Modified Kling-Gupta Efficiency KGE' (Kling et al., 2012; Gupta et al.,
+    2009): KGE' = 1 - sqrt((r-1)^2 + (beta-1)^2 + (gamma-1)^2), with r the
+    Pearson correlation, beta = mean(sim)/mean(obs) and
+    gamma = CV(sim)/CV(obs). Perfect score: 1.0.
     """
     obs, sim = _drop_nans(obs, sim)
     if len(obs) == 0:
@@ -81,8 +86,9 @@ def mae(obs: np.ndarray, sim: np.ndarray) -> float:
 
 def pbias(obs: np.ndarray, sim: np.ndarray) -> float:
     """
-    Percent Bias (%). Positive values indicate model underestimation
-    bias; negative values indicate overestimation bias. Optimal: 0%.
+    Percent bias PBIAS = 100 * sum(obs - sim) / sum(obs) (Moriasi et al.,
+    2007). Positive values indicate underestimation, negative values
+    overestimation. Optimal: 0 %.
     """
     obs, sim = _drop_nans(obs, sim)
     if len(obs) == 0 or np.sum(obs) == 0:
@@ -92,8 +98,8 @@ def pbias(obs: np.ndarray, sim: np.ndarray) -> float:
 
 def peak_flow_error(obs: np.ndarray, sim: np.ndarray) -> float:
     """
-    Relative error in peak flow magnitude (%). Useful for assessing model
-    skill specifically at high-flow events relevant for flood forecasting.
+    Relative error of the maximum of the evaluated period (%):
+    100 * (max(sim) - max(obs)) / max(obs). 
     """
     obs, sim = _drop_nans(obs, sim)
     if len(obs) == 0 or np.max(obs) == 0:
@@ -102,33 +108,38 @@ def peak_flow_error(obs: np.ndarray, sim: np.ndarray) -> float:
 
 
 def high_flow_nse(
-    obs: np.ndarray, sim: np.ndarray, quantile: float = 0.95
+    obs: np.ndarray, sim: np.ndarray, quantile: float = 0.95,
+    threshold: float | None = None,
 ) -> float:
     """
-    NSE computed only on high-flow events (above given quantile of obs).
+    NSE restricted to days with obs >= threshold. 
     """
     obs, sim = _drop_nans(obs, sim)
     if len(obs) == 0:
         return np.nan
-    threshold = np.quantile(obs, quantile)
+    if threshold is None:
+        threshold = np.quantile(obs, quantile)
     mask = obs >= threshold
     if mask.sum() < 2:
         return np.nan
     return nse(obs[mask], sim[mask])
 
 
-def compute_all_metrics(obs: np.ndarray, sim: np.ndarray) -> Dict[str, float]:
+def compute_all_metrics(obs: np.ndarray, sim: np.ndarray,
+                        q95_threshold: float | None = None) -> Dict[str, float]:
     """
-    Compute all metrics in one call. 
+    Compute all metrics in one call. ``q95_threshold``: fixed high-flow
+    threshold for NSE_q95. 
     """
     return {
         "NSE": nse(obs, sim),
-        "KGE": kge(obs, sim),
+        "KGE_prime": kge(obs, sim),
         "RMSE_m3s": rmse(obs, sim),
         "MAE_m3s": mae(obs, sim),
         "PBIAS_pct": pbias(obs, sim),
         "Peak_Flow_Error_pct": peak_flow_error(obs, sim),
-        "NSE_high_flow_q95": high_flow_nse(obs, sim, quantile=0.95),
+        "NSE_high_flow_q95": high_flow_nse(obs, sim, quantile=0.95,
+                                           threshold=q95_threshold),
     }
 
 
@@ -138,6 +149,20 @@ def aggregate_ensemble_metrics(
     """
     Aggregate metrics across an ensemble of model runs.
 
+    For each metric, returns mean, standard deviation, min, max. This is the
+    reporting standard used here because single-seed results of neural
+    networks can differ substantially (Reimers and Gurevych, 2017;
+    Bouthillier et al., 2021); Kratzert et al. (2019) average n = 8 seeds.
+
+    Parameters
+    ----------
+    metrics_list : list of dict
+        Each element is the metrics dict for one ensemble member.
+
+    Returns
+    -------
+    dict
+        Nested dict: {metric_name: {"mean": ..., "std": ..., "min": ..., "max": ...}}
     """
     if not metrics_list:
         return {}

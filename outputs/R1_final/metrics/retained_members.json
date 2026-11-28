@@ -1,0 +1,108 @@
+{
+  "criterion": "NSE_valid >= 0.0 at every h",
+  "seeds_all": [
+    191664963,
+    1662057957,
+    1405681631,
+    942484272,
+    929893137,
+    1843824992,
+    184566854,
+    1497586438,
+    432652533,
+    202244314
+  ],
+  "seeds_retained": [
+    191664963,
+    1405681631,
+    942484272,
+    929893137,
+    184566854,
+    432652533,
+    202244314
+  ],
+  "min_valid_nse_any_h": {
+    "184566854": 0.7297877881480157,
+    "191664963": 0.7243147343992449,
+    "202244314": 0.734452590695821,
+    "432652533": 0.6921571856428226,
+    "929893137": 0.7034490878920527,
+    "942484272": 0.7047993605202973,
+    "1405681631": 0.7127726502106245,
+    "1497586438": -0.8826393074674026,
+    "1662057957": -0.8826393074674026,
+    "1843824992": -0.8826393074674026
+  },
+  "members": [
+    {
+      "seed": 191664963,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_191664963_h{h}.weights.h5",
+      "epochs_run": 909,
+      "best_epoch": 51,
+      "history": null
+    },
+    {
+      "seed": 1662057957,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_1662057957_h{h}.weights.h5",
+      "epochs_run": 387,
+      "best_epoch": 1,
+      "history": null
+    },
+    {
+      "seed": 1405681631,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_1405681631_h{h}.weights.h5",
+      "epochs_run": 839,
+      "best_epoch": 58,
+      "history": null
+    },
+    {
+      "seed": 942484272,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_942484272_h{h}.weights.h5",
+      "epochs_run": 786,
+      "best_epoch": 41,
+      "history": null
+    },
+    {
+      "seed": 929893137,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_929893137_h{h}.weights.h5",
+      "epochs_run": 878,
+      "best_epoch": 39,
+      "history": null
+    },
+    {
+      "seed": 1843824992,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_1843824992_h{h}.weights.h5",
+      "epochs_run": 315,
+      "best_epoch": 1,
+      "history": null
+    },
+    {
+      "seed": 184566854,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_184566854_h{h}.weights.h5",
+      "epochs_run": 1085,
+      "best_epoch": 60,
+      "history": null
+    },
+    {
+      "seed": 1497586438,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_1497586438_h{h}.weights.h5",
+      "epochs_run": 315,
+      "best_epoch": 1,
+      "history": null
+    },
+    {
+      "seed": 432652533,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_432652533_h{h}.weights.h5",
+      "epochs_run": 978,
+      "best_epoch": 43,
+      "history": null
+    },
+    {
+      "seed": 202244314,
+      "weights_path": "outputs\\R1_final\\models\\model_seed_202244314_h{h}.weights.h5",
+      "epochs_run": 936,
+      "best_epoch": 56,
+      "history": null
+    }
+  ]
+}

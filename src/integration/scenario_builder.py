@@ -1,103 +1,96 @@
 """
-Build per-day ice-jam scenarios from LSTM ensemble forecasts.
+Build ice-jam scenarios from the multi-horizon LSTM forecasts.
 
-Author: Luis Camilo López-Rativa
+--------------------------------------------------------------------
+The emulator predicts at the Athabasca-Clearwater confluence (section 530).
+An observation at the same section is compared directly (PIT, CRPS). An
+observation downstream of it (07DA001, section 635) is a lower bound of the
+confluence level, because the toe of every sampled jam lies downstream of
+the confluence (x >= 550) and the water surface of a jam falls in the
+downstream direction (Beltaos, 2008; Golder Associates, 2022, Sect. 1.1 and
+3.2); only P(WL >= observed) is then reported.
+
+References
+----------
+Beltaos, S. (2008). Progress in the study and management of river ice jams.
+    Cold Regions Science and Technology 51(1), 2-19.
+    doi:10.1016/j.coldregions.2007.09.001
+Golder Associates Ltd. (2022). Fort McMurray River Hazard Study: Ice Jam
+    Modelling and Flood Hazard Identification Report. Report 1662603_R0006,
+    Rev 0 (draft), prepared for Alberta Environment and Parks.
+Pianosi, F. et al. (2016). Sensitivity analysis of environmental models: A
+    systematic review with practical workflow. Environmental Modelling &
+    Software 79, 214-232. doi:10.1016/j.envsoft.2016.02.008
 """
-
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any, Dict, List
+from typing import List, Optional, Sequence
 
 import numpy as np
 import pandas as pd
 
-from src.integration.stochastic_model import ScenarioInputs
+from src.evaluation.run_io import RunData
+from src.integration.stochastic_model import Observation, ScenarioInputs
 
 logger = logging.getLogger(__name__)
 
 
-def _identify_member_columns(df: pd.DataFrame) -> List[str]:
-    """Return the column names corresponding to individual ensemble members."""
-    return [c for c in df.columns if c.startswith("Q_pred_seed_")]
+def forecast_interval(run: RunData, issue_date: str, day: str,
+                      offsets: Sequence[int]) -> tuple[float, float, int, str]:
+    """[Q_min, Q_max] over retained members for one issue date and day."""
+    t = np.datetime64(issue_date, "D")
+    i = np.where(run.issue == t)[0]
+    if len(i) == 0:
+        raise KeyError(f"Issue date {issue_date} not in the run "
+                       f"({run.issue.min()} -> {run.issue.max()})")
+    i = int(i[0])
+    d = np.datetime64(day, "D")
+    H = int(run.horizons.max())
+    leads = [int((d + np.timedelta64(o, "D") - t).astype(int)) for o in offsets]
+    leads = [h for h in leads if 1 <= h <= H]
+    if not leads:
+        raise ValueError(f"No valid lead time for day {day} from issue {issue_date}")
+    vals = run.preds[run.retained_idx][:, i, [h - 1 for h in leads]].ravel()
+    vals = vals[np.isfinite(vals)]
+    targets = ",".join(str(t + np.timedelta64(h, "D")) for h in leads)
+    return float(vals.min()), float(vals.max()), int(vals.size), \
+        f"leads {leads[0]}-{leads[-1]} d ({targets})"
 
 
-def build_scenarios_from_forecasts(
-    forecasts_csv: str | Path,
-    boundary_conditions: List[Dict[str, Any]],
-    window_size: int = 4,
-    use_full_ensemble: bool = True,
-) -> List[ScenarioInputs]:
-    """
-    Build a list of ScenarioInputs from the LSTM ensemble forecast CSV.
-    """
-    df = pd.read_csv(forecasts_csv, parse_dates=["Date"])
-    df = df.sort_values("Date").reset_index(drop=True)
+def build_scenario(run: RunData, case: str, label: str, day: str,
+                   issue_date: str, toe: Sequence[float], offsets: Sequence[int],
+                   q_mode: str = "gev_truncated", fixed_q: Optional[float] = None,
+                   obs: Optional[Observation] = None) -> ScenarioInputs:
+    if q_mode == "fixed":
+        lo = hi = float(fixed_q)
+        n, targets = 0, "observed discharge"
+    else:
+        lo, hi, n, targets = forecast_interval(run, issue_date, day, offsets)
+    return ScenarioInputs(case=case, label=label, date=str(day),
+                          issue_date=str(issue_date), min_flow=lo, max_flow=hi,
+                          toe_lower=float(toe[0]), toe_upper=float(toe[1]),
+                          q_mode=q_mode, fixed_q=fixed_q, n_pooled=n,
+                          window_targets=targets, obs=obs)
 
-    member_cols = _identify_member_columns(df)
-    if not member_cols:
-        
-        if "Q_pred_mean" not in df.columns:
-            raise ValueError(
-                "Forecast CSV must contain either ensemble member columns "
-                "(Q_pred_seed_*) or a Q_pred_mean column."
-            )
-        member_cols = ["Q_pred_mean"]
-        use_full_ensemble = False
-    logger.info(
-        f"Forecast CSV has {len(df)} dates and "
-        f"{len(member_cols)} ensemble member(s)."
-    )
 
-    scenarios: List[ScenarioInputs] = []
-    half = window_size // 2
-
-    for bc in boundary_conditions:
-        date = pd.Timestamp(bc["date"])
-        idx_arr = df.index[df["Date"] == date].tolist()
-        if not idx_arr:
-            raise KeyError(
-                f"Date {bc['date']} not found in {forecasts_csv}. "
-                f"Available range: {df['Date'].min().date()} -> {df['Date'].max().date()}"
-            )
-        i0 = idx_arr[0]
-        lo = max(0, i0 - half)
-        hi = min(len(df), i0 + (window_size - half))
-        window = df.iloc[lo:hi]
-
-        if use_full_ensemble:
-            vals = window[member_cols].values.flatten()
-        else:
-            vals = window["Q_pred_mean"].values.flatten()
-        vals = vals[np.isfinite(vals)]
-        if len(vals) == 0:
-            raise RuntimeError(
-                f"No valid forecast values inside window centred on {bc['date']}"
-            )
-        min_flow = float(np.min(vals))
-        max_flow = float(np.max(vals))
-        if min_flow == max_flow:
-            spread = max(1.0, 0.01 * abs(min_flow))
-            min_flow -= spread
-            max_flow += spread
-
-        scenarios.append(
-            ScenarioInputs(
-                date=str(bc["date"]),
-                min_flow=min_flow,
-                max_flow=max_flow,
-                toe_lower=float(bc["toe_lower"]),
-                toe_upper=float(bc["toe_upper"]),
-                obs_min=float(bc["obs_min"]),
-                obs_max=float(bc["obs_max"]),
-                actual_value=float(bc["actual_value"]),
-            )
-        )
-        logger.info(
-            f"Scenario {bc['date']}: window [{lo}:{hi}] "
-            f"-> Q range [{min_flow:.1f}, {max_flow:.1f}] m3/s "
-            f"({len(vals)} pooled values)."
-        )
-
-    return scenarios
+def observation_for(day: str, levels: Optional[pd.DataFrame], obs_cfg: dict,
+                    emulator_x: float) -> Optional[Observation]:
+    if levels is None:
+        return None
+    d = pd.Timestamp(day)
+    if d not in levels.index:
+        logger.warning(f"No observed level for {day}")
+        return None
+    r = levels.loc[d]
+    mx = r.get("max_CGVD2013", np.nan)
+    mn = r.get("min_CGVD2013", np.nan)
+    me = r.get("mean_CGVD2013", np.nan)
+    x_obs = float(obs_cfg["location_x"])
+    mode = "direct" if x_obs == emulator_x else (
+        "lower_bound" if x_obs > emulator_x else "upper_bound")
+    return Observation(daily_max=float(mx) if pd.notna(mx) else float(me),
+                       daily_mean=float(me), daily_min=float(mn) if pd.notna(mn) else float(me),
+                       location=obs_cfg["name"], location_x=x_obs,
+                       datum=obs_cfg["datum"], source=str(r.get("source", "")),
+                       mode=mode)

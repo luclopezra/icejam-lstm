@@ -1,0 +1,80 @@
+{
+  "paths": {
+    "input_csv": "data/processed/DATA26_v3.csv",
+    "output_dir": "outputs"
+  },
+  "data": {
+    "target_col": "Qobs_fortmcmurray",
+    "feature_cols": [
+      "Qobs_athabasca",
+      "Qobs_clearwater",
+      "tsn",
+      "d2m",
+      "t2m",
+      "sd",
+      "sp",
+      "u10",
+      "v10"
+    ],
+    "train_end": "2008-12-31",
+    "valid_end": "2018-12-31",
+    "test_end": "2026-04-19",
+    "n_horizons": 15
+  },
+  "model": {
+    "window_size": 365,
+    "lstm_units": [
+      20,
+      20
+    ],
+    "dropout_rates": [
+      0.1,
+      0.0
+    ],
+    "dense_units": [],
+    "learning_rate": 0.001,
+    "output_activation": "relu",
+    "loss": "mse",
+    "strategy": "direct"
+  },
+  "training": {
+    "epochs": 100,
+    "batch_size": 512,
+    "patience_early_stop": 20,
+    "patience_lr": 4,
+    "lr_factor": 0.7
+  },
+  "ensemble": {
+    "n_members": 10,
+    "base_seed": 42,
+    "min_valid_nse": 0.0,
+    "filter_horizon": "all"
+  },
+  "evaluation": {
+    "report_horizons": [
+      1,
+      2,
+      4,
+      7,
+      15
+    ],
+    "q95_threshold": "full_record",
+    "breakup_zoom_years": [
+      2020,
+      2023,
+      2024,
+      2025
+    ],
+    "fi_repeats": 10,
+    "fi_horizons": [
+      1,
+      7
+    ],
+    "run_feature_importance": true
+  },
+  "_provenance": {
+    "config_file": "config/config.yaml",
+    "input_csv_sha256": "9dc3193b2e3e855ca4f5f427a6a3feb3dcf00815d4ca4e53798e16abccfab423",
+    "started": "2026-11-07T15:52:06"
+  }
+}

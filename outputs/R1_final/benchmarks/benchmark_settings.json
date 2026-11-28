@@ -1,0 +1,7 @@
+{
+  "config": "config/config.yaml",
+  "lstm_run": "outputs/R1_final",
+  "rf_trees": 200,
+  "rf_max_depth": 20,
+  "seed": 42
+}

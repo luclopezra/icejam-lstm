@@ -1,0 +1,19 @@
+{
+  "n_members_trained": 10,
+  "n_members_retained": 7,
+  "q95_threshold_full_record_m3s": 1700.0,
+  "seeds_excluded": [
+    1662057957,
+    1843824992,
+    1497586438
+  ],
+  "coverage_train_h1": 0.32800948134770586,
+  "max_obs_train": 4700.0,
+  "date_max_obs_train": "1971-07-15",
+  "coverage_valid_h1": 0.38691128148959475,
+  "max_obs_valid": 4410.0,
+  "date_max_obs_valid": "2011-07-13",
+  "coverage_test_h1": 0.3224228743416102,
+  "max_obs_test": 4610.0,
+  "date_max_obs_test": "2023-06-25"
+}
